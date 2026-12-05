@@ -1,0 +1,6 @@
+{
+  "name": "BlueMez",
+  "description": "Offline encrypted multi-hop Bluetooth Classic RFCOMM mesh messenger for Android.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

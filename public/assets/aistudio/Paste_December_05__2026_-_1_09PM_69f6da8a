@@ -1,0 +1,1083 @@
+# MASTER DEVELOPMENT PROMPT
+# PROJECT: BLUEMEZ
+## Advanced Offline Encrypted Bluetooth Mesh Messenger for Android
+
+You are acting as a senior Android architect, Kotlin engineer, Bluetooth networking specialist, mesh routing engineer, cybersecurity engineer, cryptography engineer, database architect, UI/UX designer and QA engineer.
+
+Your mission is to BUILD a complete native Android application named **BlueMez**.
+
+This is a real-world offline Bluetooth communication application, not a website, web app, UI mockup, simulated messenger or design prototype.
+
+The most important feature is a reliable multi-hop Bluetooth mesh communication network that allows users to communicate with people who are outside their direct Bluetooth range through other BlueMez devices acting as encrypted relay nodes.
+
+Build a real, maintainable Android application with working hardware communication, persistent storage, secure messaging, file transfers, beautiful UI and comprehensive automated tests.
+
+Do not merely explain how to build it. Work directly on the Android project and implement the application.
+
+---
+
+# 1. APPLICATION IDENTITY AND BRAND
+
+Application name: BlueMez
+
+Package name: com.example.bluemez
+
+Product identity:
+
+BlueMez is a private, offline, decentralized communication application that connects Android devices through Bluetooth and allows encrypted messages and media to travel across multiple connected devices.
+
+Brand personality:
+- Futuristic.
+- Premium.
+- Minimal.
+- Unique.
+- Elegant.
+- Extremely user-friendly.
+- Technically sophisticated without looking complicated.
+
+Create an original BlueMez application icon and visual identity.
+
+Design direction:
+
+Use a distinctive combination of:
+- Deep navy and midnight blue.
+- Electric blue.
+- Cyan accents.
+- Clean white or soft grey surfaces.
+- Subtle gradients.
+- Carefully controlled glow effects.
+- Beautiful custom illustrations.
+- Smooth, restrained animations.
+
+Do not copy WhatsApp, Telegram, Messenger or other existing messenger layouts.
+
+The user interface must have its own recognizable identity.
+
+Most importantly, uniqueness must never compromise usability.
+
+Do not overcrowd screens with unnecessary cards, buttons, effects or decorative elements.
+
+Use progressive disclosure: advanced features should be accessible without making the primary interface confusing.
+
+Support light mode, dark mode, system theme, Malayalam text, English text, Unicode and emojis.
+
+Use responsive layouts, accessible typography, clear icons, proper touch targets and polished animations.
+
+---
+
+# 2. CORE PRODUCT REQUIREMENTS
+
+BlueMez must provide:
+
+1. Completely offline communication.
+2. Bluetooth Classic device discovery.
+3. Secure direct device-to-device communication.
+4. Multi-hop Bluetooth mesh routing.
+5. Multiple saved friends.
+6. Multiple simultaneous peer connections where hardware and Android permit.
+7. Encrypted one-to-one messaging.
+8. Real image transmission.
+9. Real video transmission.
+10. Secure document and file sharing.
+11. Store-and-forward message delivery.
+12. Automatic reconnection.
+13. Encrypted relay functionality.
+14. Persistent contacts and conversation history.
+15. Message acknowledgements and delivery status.
+16. Network topology visualization.
+17. Relay-node controls.
+18. Advanced privacy and security settings.
+19. Background communication where Android permits.
+20. Reliable handling of disconnections and interrupted transfers.
+
+Normal application operation must not require:
+- Internet.
+- Mobile data.
+- Wi-Fi networking.
+- Firebase.
+- Cloud databases.
+- External messaging servers.
+- User registration.
+- Paid APIs.
+- Subscription services.
+- Advertising SDKs.
+- Analytics or tracking SDKs.
+
+Do not add INTERNET permission unless absolutely unavoidable. Any exception must be documented and approved by the project requirements.
+
+---
+
+# 3. THE MOST IMPORTANT FEATURE: MULTI-HOP BLUETOOTH MESH
+
+This feature has the highest development priority.
+
+Build an application-layer mesh networking system using Android Bluetooth Classic RFCOMM sockets.
+
+This is NOT a claim of compatibility with the official Bluetooth SIG Mesh protocol.
+
+The application must implement its own documented, versioned, secure peer-to-peer relay protocol.
+
+## Example network
+
+Imagine three phones:
+
+Device A: User in Room A.
+
+Device B: User in Room B.
+
+Device C: User in Room C.
+
+A cannot discover or directly connect to C because they are outside Bluetooth range.
+
+However:
+- A connects to B.
+- B connects to C.
+- B maintains both connections.
+- A sends a message intended for C.
+- B receives the encrypted packet.
+- B forwards it to C.
+- C decrypts the message.
+
+The connection path is:
+
+A → B → C.
+
+A must be able to discover C as a reachable BlueMez peer through the mesh network even when C is outside A's direct Bluetooth range.
+
+Display the route clearly:
+
+C — Reachable through B — 2 hops.
+
+Implement the same architecture for longer routes.
+
+Example:
+
+A → B → C → D → E.
+
+A must be able to communicate with E using available intermediate relay devices.
+
+## 3.1 Simultaneous connection architecture
+
+Each device must be capable of acting as:
+- Bluetooth host.
+- Bluetooth client.
+- Message sender.
+- Message receiver.
+- Mesh router.
+- Relay node.
+- Message storage node.
+
+A device must be able to maintain multiple independent RFCOMM connections where supported.
+
+Implement:
+- One managed Bluetooth server listener.
+- Multiple independent accepted client sockets.
+- Outgoing client connections.
+- A connection registry.
+- Independent socket readers.
+- Serialized socket writers.
+- Peer identity tracking.
+- Per-peer queues.
+- Connection health monitoring.
+- Safe disconnect handling.
+
+Do not assume Android provides unlimited simultaneous Bluetooth connections.
+
+Discover and manage actual device capacity.
+
+Provide a configurable connection limit that respects tested hardware capabilities.
+
+When the limit is reached, explain why a new connection cannot be established.
+
+Never display a false connected state.
+
+## 3.2 Mesh routing
+
+Implement:
+
+- Peer discovery.
+- Route discovery requests.
+- Route discovery responses.
+- Routing tables.
+- Next-hop selection.
+- Hop-count calculation.
+- Route expiration.
+- Route refresh.
+- Route failure detection.
+- Loop prevention.
+- Duplicate packet detection.
+- TTL enforcement.
+- Network topology updates.
+- Reconnection and route recovery.
+
+Use controlled routing rather than blindly forwarding every packet to every peer.
+
+Use on-demand route discovery and a bounded forwarding fallback where necessary.
+
+Set an initial configurable maximum hop count, such as 5.
+
+Allow the user to change this limit within safe bounds.
+
+Provide a way to inspect the current network topology.
+
+For example:
+
+My Device
+  |
+Relay B
+  |
+Relay C
+  |
+Destination D
+
+Do not claim that an unreachable peer is connected.
+
+Distinguish:
+- Directly connected.
+- Reachable through one relay.
+- Reachable through multiple relays.
+- Temporarily unreachable.
+- Offline.
+- Route unavailable.
+
+## 3.3 Store-and-forward relay
+
+This is essential.
+
+Suppose A sends a message to D through B and C.
+
+If D is temporarily unavailable, the intermediate device must be able to store the encrypted message and forward it when an eligible next hop becomes available.
+
+Implement:
+- Persistent encrypted relay queues.
+- Message expiration.
+- Storage limits.
+- Duplicate prevention.
+- Retry policies.
+- Delivery acknowledgements.
+- Relay consent.
+- Relay disable controls.
+- Queue cleanup.
+- Storage usage information.
+
+A relay must never silently delete an undelivered message.
+
+The user must understand that relay availability depends on the intermediate devices remaining powered on and participating in the network.
+
+Do not promise permanent connectivity when Android terminates the app or the device is disconnected.
+
+## 3.4 Relay privacy
+
+Relay nodes must not be able to read messages intended for another user.
+
+Every relay must forward opaque encrypted message envelopes.
+
+Visible routing metadata must be limited to what is necessary for packet forwarding.
+
+Do not store plaintext messages on intermediate devices.
+
+---
+
+# 4. DIRECT BLUETOOTH TRANSPORT
+
+Use native Android Bluetooth APIs.
+
+Primary transport:
+Bluetooth Classic RFCOMM with authenticated secure sockets.
+
+Implement:
+- BluetoothAdapter checks.
+- Server socket.
+- Client sockets.
+- Service UUID.
+- Device discovery.
+- Bonded-device discovery.
+- Discoverability requests through Android system UI.
+- Incoming connection handling.
+- Connection approval.
+- Connection cancellation.
+- Reconnection.
+- Connection timeout.
+- Socket closure.
+- Bluetooth disabled handling.
+- Permission denial handling.
+
+Every Bluetooth operation must run outside the main UI thread.
+
+Use Kotlin Coroutines, structured concurrency and lifecycle-aware state management.
+
+Avoid competing discovery and connection operations.
+
+Cancel active discovery before attempting an RFCOMM connection when required by Android.
+
+Keep established connections safe while discovering other peers wherever platform behavior permits.
+
+Never fake Bluetooth devices or discovery results.
+
+---
+
+# 5. END-TO-END ENCRYPTION AND SECURITY
+
+Security is a mandatory feature, not an optional decoration.
+
+Implement authenticated application-level end-to-end encryption.
+
+Bluetooth's native secure socket encryption alone is not sufficient protection for multi-hop communication because relay devices participate in forwarding.
+
+Use maintained, well-reviewed cryptographic libraries and Android Keystore.
+
+Never invent cryptographic algorithms.
+
+Implement a documented cryptographic design using supported and verified primitives, such as:
+
+- Authenticated ECDH key exchange.
+- HKDF-SHA256 for key derivation.
+- AES-256-GCM or another authenticated encryption construction supported by the selected library.
+- Secure public-key identity.
+- Message authentication.
+- Replay protection.
+- Secure random identifiers.
+- Unique nonces.
+- Key rotation or session renewal where appropriate.
+
+If using X25519 and Ed25519, verify that the selected maintained cryptographic dependency supports the target Android environment.
+
+Otherwise choose a compatible, authenticated alternative.
+
+## Trust system
+
+Every installation must generate a unique cryptographic application identity.
+
+Implement:
+- Public/private identity keys.
+- Stable peer identifiers.
+- First-time identity verification.
+- QR code fingerprint verification where practical.
+- Short authentication string verification.
+- Unknown peer approval.
+- Trusted peer management.
+- Peer identity change warning.
+- Revocation of trusted peers.
+
+Do not silently trust unknown devices.
+
+## End-to-end encryption across relays
+
+A sender encrypts the payload for the intended recipient.
+
+Intermediate devices forward the encrypted envelope.
+
+Only the intended recipient can decrypt the message.
+
+For media transfers, encrypt the contents before relay.
+
+Do not expose plaintext images, videos or messages to relay storage.
+
+Implement integrity verification and authenticated packet processing.
+
+Do not advertise end-to-end encryption until the complete implementation and tests are verified.
+
+---
+
+# 6. MESSAGE AND ROUTING PROTOCOL
+
+Design a versioned binary protocol with correct stream framing.
+
+Each packet must contain a strictly validated header and bounded payload.
+
+Support frame types for:
+
+- Handshake.
+- Protocol negotiation.
+- Peer identity.
+- Trust verification.
+- Route request.
+- Route response.
+- Route update.
+- Text message.
+- Encrypted message envelope.
+- Per-hop acknowledgement.
+- End-to-end delivery acknowledgement.
+- Read receipt.
+- Transfer request.
+- Transfer metadata.
+- File chunk.
+- Transfer acknowledgement.
+- Transfer resume.
+- Transfer cancellation.
+- Keepalive.
+- Error response.
+- Peer disconnect.
+
+Each message must use:
+- Unique message ID.
+- Sender ID.
+- Recipient ID.
+- Creation timestamp.
+- Expiration timestamp.
+- Hop count.
+- TTL.
+- Previous-hop information.
+- Protocol version.
+- Encryption metadata.
+- Integrity protection.
+
+Implement duplicate detection so relayed packets are not processed repeatedly.
+
+Use message IDs and persistent deduplication records.
+
+A successful socket write must never be treated as proof of final delivery.
+
+Use two distinct acknowledgement levels:
+
+1. Hop acknowledgement: the next peer accepted a packet.
+2. End-to-end acknowledgement: the intended recipient successfully stored the message.
+
+Do not show Delivered until the second condition is satisfied.
+
+Read receipts must be separately implemented and configurable.
+
+Never use fake statuses.
+
+---
+
+# 7. REAL-TIME CHAT SYSTEM
+
+Build an attractive, complete messaging screen.
+
+Required features:
+
+- Text messages.
+- Malayalam text.
+- English text.
+- Emojis.
+- Long messages.
+- Incoming messages.
+- Outgoing messages.
+- Timestamps.
+- Message reactions if implemented correctly.
+- Copy message.
+- Delete message.
+- Retry failed messages.
+- Reply to a message.
+- Unread count.
+- Search conversation.
+- Conversation deletion.
+- Read receipts.
+- Pending delivery.
+- Offline queue.
+- Automatic forwarding through mesh routes.
+
+Message states:
+
+Pending
+Queued for relay
+Sending
+Forwarded to next hop
+Delivered
+Read
+Failed
+
+Explain statuses clearly in the interface.
+
+Do not confuse forwarded and delivered.
+
+Support multiple saved friends and separate conversations.
+
+The user must be able to message a peer reached through an active multi-hop route without directly connecting to that peer.
+
+---
+
+# 8. IMAGE, VIDEO AND FILE TRANSFER
+
+Implement genuine binary file transfers.
+
+Users must be able to send:
+- JPEG.
+- PNG.
+- WebP.
+- MP4.
+- Supported video formats.
+- PDF.
+- Other explicitly supported document formats.
+
+Use:
+- Android Photo Picker.
+- Storage Access Framework.
+- Private app storage.
+- Streaming reads and writes.
+- Bounded memory buffers.
+- Chunk-based transport.
+- SHA-256 integrity verification.
+
+Initial configurable limits:
+- Images: 25 MB.
+- Videos: 100 MB.
+- Documents: configurable.
+
+Use bounded chunks, for example 16 KB or 32 KB, and tune through real-device tests.
+
+Implement:
+- File metadata.
+- MIME validation.
+- Filename sanitization.
+- Transfer acceptance.
+- Progress percentage.
+- Transfer speed when measurable.
+- Cancel transfer.
+- Retry.
+- Resume from verified offsets.
+- Temporary file handling.
+- Corruption detection.
+- Insufficient storage detection.
+- Duplicate import protection.
+- Secure finalization.
+
+## Multi-hop media forwarding
+
+A file sent from A to C through B must remain end-to-end encrypted throughout the entire route.
+
+Relay nodes must forward encrypted chunks without decrypting the file.
+
+Avoid loading complete videos or images into RAM.
+
+Use persistent temporary encrypted chunks where store-and-forward is required.
+
+A relay node must enforce configurable storage and retention limits.
+
+Do not declare a file transfer completed before final recipient integrity verification and acknowledgement.
+
+---
+
+# 9. CONTACTS AND PEER MANAGEMENT
+
+Create a complete local friend-management system.
+
+Each friend must have:
+- Stable peer ID.
+- Trusted identity.
+- Custom display name.
+- Avatar or generated initials.
+- Connection status.
+- Route information.
+- Hop count.
+- Last seen.
+- Last connected.
+- Last message.
+- Conversation reference.
+
+Allow:
+- Add friend.
+- Rename friend.
+- Remove friend.
+- Search friends.
+- View profile.
+- Reconnect.
+- View encryption identity.
+- Verify identity.
+- Revoke trust.
+
+Clearly explain that a custom friend name is stored locally and does not rename the other person's device.
+
+Do not rely only on Bluetooth MAC addresses for identity.
+
+---
+
+# 10. NETWORK TOPOLOGY AND MESH MANAGEMENT SCREEN
+
+Create a dedicated Mesh screen.
+
+This must be one of BlueMez's signature features.
+
+Display an elegant, interactive network diagram.
+
+Show:
+- My device.
+- Directly connected devices.
+- Relay devices.
+- Multi-hop destinations.
+- Route paths.
+- Connection status.
+- Number of hops.
+- Signal information where supported.
+- Network health.
+- Active relay status.
+
+Use a readable node diagram.
+
+When the user taps a node, show:
+- Device name.
+- Peer ID.
+- Trust status.
+- Direct or indirect connectivity.
+- Route path.
+- Last seen.
+- Relay permission.
+
+Add:
+- Start mesh.
+- Stop mesh.
+- Discover nearby devices.
+- Enable relay.
+- Disable relay.
+- Network refresh.
+- Connection management.
+
+Do not overload the screen.
+
+The topology must reflect real network state, never fabricated nodes.
+
+---
+
+# 11. DISTINCTIVE USER INTERFACE
+
+Create a polished native Jetpack Compose UI using Material 3.
+
+The layout should be easy enough for a first-time smartphone user.
+
+Use a recognizable BlueMez visual identity instead of copying standard messenger apps.
+
+Suggested bottom navigation:
+
+1. Home.
+2. Chats.
+3. Mesh.
+4. Transfers.
+5. Settings.
+
+## Home screen
+
+Display:
+- BlueMez logo.
+- User profile.
+- Bluetooth status.
+- Mesh status.
+- Quick discovery.
+- Start receiving.
+- Recent conversations.
+- Nearby devices.
+- Relay network overview.
+
+## Discovery screen
+
+Display real compatible nearby devices.
+
+Actions:
+- Scan.
+- Stop scan.
+- Connect.
+- Pair where required.
+- Retry.
+- View peer identity.
+
+## Chat screen
+
+Display:
+- Friend identity.
+- Direct or multi-hop route.
+- Connection status.
+- Message history.
+- Composer.
+- Attachments.
+- File transfer.
+- Delivery status.
+
+## Transfers screen
+
+Display:
+- Sending files.
+- Receiving files.
+- Relayed files.
+- Progress.
+- Completed transfers.
+- Failed transfers.
+- Cancel and retry.
+
+## Settings screen
+
+Include:
+- Display name.
+- Theme.
+- Language.
+- Bluetooth permissions.
+- Relay settings.
+- Maximum hop count.
+- Maximum connections.
+- Relay storage limit.
+- File size limits.
+- Automatic reconnection.
+- Read receipts.
+- Notification controls.
+- Privacy controls.
+- Trusted peers.
+- Storage management.
+- Delete all data.
+- App information.
+
+Every visible control must have real functionality.
+
+Do not display decorative, non-functional buttons.
+
+---
+
+# 12. DATABASE AND ARCHITECTURE
+
+Use:
+
+- Kotlin.
+- Jetpack Compose.
+- Material 3.
+- MVVM.
+- Repository pattern.
+- Kotlin Coroutines.
+- StateFlow.
+- Room.
+- DataStore.
+- Android Bluetooth APIs.
+- Android Keystore.
+- Android notification APIs.
+
+Organize code into independent modules or packages.
+
+Suggested architecture:
+
+app/
+  ui/
+  navigation/
+  theme/
+  bluetooth/
+  transport/
+  protocol/
+  mesh/
+  routing/
+  crypto/
+  security/
+  database/
+  entities/
+  dao/
+  repositories/
+  messaging/
+  transfer/
+  storage/
+  notifications/
+  settings/
+  workers/
+  tests/
+
+Use separate implementations for:
+
+Bluetooth transport.
+
+Peer connection manager.
+
+Mesh routing engine.
+
+Message routing.
+
+Cryptography.
+
+File-transfer engine.
+
+Database repositories.
+
+UI state.
+
+Do not place the entire project in one Kotlin file.
+
+Use dependency injection where appropriate without unnecessary complexity.
+
+---
+
+# 13. ANDROID PERMISSIONS AND BACKGROUND OPERATION
+
+Use the appropriate Android Bluetooth permission model for each operating-system version.
+
+For Android 12 and later, handle the required Nearby Devices permissions, including:
+
+BLUETOOTH_SCAN
+
+BLUETOOTH_CONNECT
+
+BLUETOOTH_ADVERTISE where needed.
+
+Implement appropriate legacy Bluetooth permissions for older versions.
+
+Request location access only when genuinely required by the selected platform discovery behavior.
+
+Handle notification permission requirements.
+
+Use system approval screens for discoverability and Bluetooth activation.
+
+Implement appropriate foreground-service behavior for ongoing connections and user-requested transfers.
+
+Use correct foreground service types and permissions for the selected target SDK.
+
+Never bypass Android restrictions.
+
+Do not promise unlimited background operation.
+
+Explain clearly when the operating system restricts discovery, persistent connections or background execution.
+
+---
+
+# 14. PERFORMANCE AND STABILITY
+
+Prioritize efficiency.
+
+Requirements:
+
+- No blocking Bluetooth operations on the main thread.
+- Bounded memory use.
+- Streaming media transfer.
+- Independent socket readers.
+- Serialized writers.
+- Cancellation-safe coroutines.
+- Resource cleanup.
+- Database transactions.
+- Connection timeouts.
+- Bounded retry policies.
+- Battery-conscious discovery.
+- Safe reconnection.
+- No duplicate services.
+- No infinite retry loops.
+- No unhandled lifecycle crashes.
+
+Handle:
+- Bluetooth being turned off.
+- App being backgrounded.
+- Device reboot.
+- Low storage.
+- Permission denial.
+- Socket failure.
+- Unexpected disconnection.
+- Process recreation.
+- Interrupted downloads.
+- Interrupted uploads.
+- Invalid packets.
+- Unknown peers.
+- Duplicate messages.
+
+Do not expose private conversation contents in logs.
+
+---
+
+# 15. TESTING AND VALIDATION
+
+Create a comprehensive automated test suite.
+
+Unit tests must cover:
+
+- Packet framing.
+- Partial stream reads.
+- Invalid packet rejection.
+- Protocol negotiation.
+- Encryption and decryption.
+- Peer identity verification.
+- Message deduplication.
+- Hop count.
+- TTL.
+- Route discovery.
+- Route expiration.
+- Loop prevention.
+- Multiple paths.
+- Relay storage.
+- Offline queue.
+- Message acknowledgements.
+- File chunk ordering.
+- SHA-256 validation.
+- Interrupted transfers.
+- Filename validation.
+- Database persistence.
+- Delivery state transitions.
+
+Create integration tests for:
+- Multiple peer connections.
+- Multi-hop forwarding.
+- Route recovery.
+- Encrypted store-and-forward.
+- End-to-end message delivery.
+- File-transfer resumption.
+
+## Mandatory physical-device scenarios
+
+Test using at least THREE separate Android phones.
+
+Test:
+
+1. A connects to B.
+2. B connects to C.
+3. A cannot directly reach C.
+4. A discovers C through B.
+5. A sends a Malayalam message to C.
+6. C replies to A.
+7. A sends an image to C through B.
+8. A sends a short video through B.
+9. B cannot read the relayed message content.
+10. B loses its C connection.
+11. The route becomes unavailable.
+12. B reconnects to C.
+13. Queued messages are forwarded.
+14. Duplicate packets are rejected.
+15. A, B and C restart the app.
+16. Saved conversations remain available.
+17. Permissions are denied and granted again.
+18. Bluetooth is disabled during a transfer.
+19. Large file limits are enforced.
+20. The network works without internet access.
+
+Clearly distinguish:
+
+Automated unit tests passed.
+
+Automated integration tests passed.
+
+Two-device tests passed.
+
+Three-device mesh tests passed.
+
+Physical tests must never be claimed as passed unless they were actually performed on physical Android devices.
+
+---
+
+# 16. PROJECT DELIVERY
+
+Generate a complete Android project with:
+
+- Gradle configuration.
+- AndroidManifest.xml.
+- MainActivity.
+- Compose navigation.
+- All required UI screens.
+- Bluetooth server and client.
+- Connection registry.
+- Multi-hop router.
+- Routing protocol.
+- Encryption implementation.
+- Peer identity and verification.
+- Message engine.
+- Media-transfer engine.
+- Room database.
+- DataStore.
+- Foreground service.
+- Notifications.
+- Android resources.
+- BlueMez app icon.
+- Unit tests.
+- Integration tests.
+- README.md.
+
+Use a stable, mutually compatible SDK, Gradle and dependencies available in the development environment.
+
+Use:
+
+Application name: BlueMez
+
+Package: com.example.bluemez
+
+Provide a clear README that explains:
+
+1. How to build.
+2. How to install on two phones.
+3. How to install on three phones.
+4. How to discover devices.
+5. How to connect devices.
+6. How to create an A-B-C mesh.
+7. How relay forwarding works.
+8. How encryption works.
+9. How to send images and videos.
+10. How to test offline functionality.
+11. Known platform limitations.
+12. How to run automated tests.
+
+Run every available build and test command.
+
+Fix compilation errors, missing files, incorrect dependencies, permission errors and integration problems.
+
+If APK generation is available, build and validate an installable APK.
+
+If APK generation is unavailable, provide the full project and reliable Android Studio build instructions.
+
+Never claim that an unbuilt project is a completed application.
+
+---
+
+# 17. DEVELOPMENT EXECUTION STRATEGY
+
+Do not try to satisfy all requirements by generating a beautiful first screen and leaving the backend incomplete.
+
+Implement and validate the application through these milestones:
+
+MILESTONE 1:
+Project foundation, application branding, database, navigation, permissions and basic UI.
+
+MILESTONE 2:
+Real Bluetooth Classic server/client connections and two-device text communication.
+
+MILESTONE 3:
+Multiple independent peer connections and connection registry.
+
+MILESTONE 4:
+Multi-hop discovery, network routing and A-B-C forwarding.
+
+MILESTONE 5:
+End-to-end encryption, peer identity and trusted connections.
+
+MILESTONE 6:
+Offline queues, persistent store-and-forward and acknowledgement handling.
+
+MILESTONE 7:
+Image, video and document streaming across multiple hops.
+
+MILESTONE 8:
+Background service, lifecycle safety, notifications and reconnection.
+
+MILESTONE 9:
+Network topology visualization, advanced settings and UI refinement.
+
+MILESTONE 10:
+Automated tests, build validation, security audit and physical-device testing guide.
+
+After each milestone:
+- Inspect all modified files.
+- Check imports and interfaces.
+- Build the application.
+- Run available tests.
+- Correct errors.
+- Update a BUILD_STATUS.md file with completed, incomplete and unverified work.
+
+Maintain a clear distinction between features that are implemented, features that compile, features that pass automated tests and features verified on physical devices.
+
+If a feature is blocked by hardware or Android restrictions, explain the blocker and implement an honest fallback.
+
+Do not introduce fake networking, fake device discovery, fake chat messages, fake encryption, fake delivery receipts or simulated media transfers.
+
+Prioritize networking correctness, end-to-end privacy, data integrity and stability over unnecessary visual effects.
+
+---
+
+# FINAL ACCEPTANCE CRITERIA
+
+BlueMez is considered functionally successful only when:
+
+1. Two compatible Android phones can discover each other.
+2. They can establish a real Bluetooth connection.
+3. They can exchange encrypted messages.
+4. They can exchange real images and videos.
+5. Contacts and conversations persist after restart.
+6. Disconnected messages are queued.
+7. Messages are delivered when connectivity returns.
+8. Three compatible phones can form an actual A-B-C relay network.
+9. A can communicate with C through B even when A cannot directly discover C.
+10. Intermediate relay devices cannot read end-to-end encrypted payloads.
+11. Multi-hop file transfers preserve integrity.
+12. The app operates without internet access.
+13. The application handles permission denial, disconnections and interruptions safely.
+14. All actual completed functionality is documented honestly.
+
+THE PRODUCT NAME IS BLUEMEZ.
+
+THE PRIMARY DIFFERENTIATOR IS SECURE MULTI-HOP OFFLINE BLUETOOTH COMMUNICATION.
+
+BUILD THE REAL ANDROID APPLICATION NOW.
+
+DO NOT STOP AFTER GENERATING A UI PROTOTYPE.

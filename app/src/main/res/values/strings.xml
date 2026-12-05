@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">BlueMez</string>
+    <string name="tagline_offline">Offline Encrypted Bluetooth Mesh</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_chats">Chats</string>
+    <string name="nav_mesh">Mesh</string>
+    <string name="nav_transfers">Transfers</string>
+    <string name="nav_settings">Settings</string>
+    <string name="service_notification_channel_name">BlueMez Mesh Service</string>
+    <string name="service_notification_channel_desc">Maintains active Bluetooth mesh connections, encrypted relaying, and file transfers.</string>
+    <string name="message_notification_channel_name">BlueMez Messages</string>
+    <string name="message_notification_channel_desc">Notifications for incoming decrypted Bluetooth mesh messages.</string>
+    <string name="action_scan_nearby">Scan Nearby</string>
+    <string name="action_start_receiving">Start Mesh Node</string>
+    <string name="action_stop_receiving">Stop Mesh Node</string>
+    <string name="action_make_discoverable">Make Discoverable</string>
+    <string name="status_e2ee_note">End-to-end encrypted with ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Relay nodes only forward opaque encrypted envelopes.</string>
+    <string name="friend_rename_note">Custom names are stored locally on your device and do not rename the remote phone.</string>
+    <string name="relay_availability_note">Relay forwarding depends on intermediate BlueMez devices staying powered on, within Bluetooth range, and running the mesh service.</string>
+</resources>

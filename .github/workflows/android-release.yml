@@ -1,0 +1,263 @@
+name: BlueMez Android APK Release
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      release_bump:
+        description: "Version bump level (patch or minor)"
+        required: false
+        default: "patch"
+        type: choice
+        options:
+          - patch
+          - minor
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test-and-validate:
+    name: Unit Tests & Debug Build Validation
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Set up Gradle & restore cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit and Robolectric integration tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Validate debug APK compilation
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+  build-and-publish-release:
+    name: Build Signed Release APK & Publish GitHub Release
+    needs: test-and-validate
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Gradle wrapper is executable
+        run: chmod +x gradlew
+
+      - name: Set up Gradle & restore cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Validate signing secrets are configured
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing required signing secrets (ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
+
+      - name: Compute next monotonic versionCode, versionName, and unique release tag
+        id: version
+        run: |
+          git fetch --tags --force
+          BASE_CODE=1
+          BASE_NAME="1.0.0"
+          if [ -f version.properties ]; then
+            BASE_CODE=$(grep -E '^VERSION_CODE=' version.properties | cut -d'=' -f2 | tr -d '[:space:]')
+            BASE_NAME=$(grep -E '^VERSION_NAME=' version.properties | cut -d'=' -f2 | tr -d '[:space:]')
+          fi
+          BASE_CODE=${BASE_CODE:-1}
+          BASE_NAME=${BASE_NAME:-"1.0.0"}
+
+          LATEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1 || true)
+          if [ -n "$LATEST_TAG" ]; then
+            REF_VERSION="${LATEST_TAG#v}"
+          else
+            REF_VERSION="$BASE_NAME"
+          fi
+
+          # Compare version.properties vs latest git tag and pick the higher semver
+          HIGHER_VERSION=$(printf "%s\n%s\n" "$BASE_NAME" "$REF_VERSION" | sort -V | tail -n1)
+          IFS='.' read -r MAJOR MINOR PATCH <<< "$HIGHER_VERSION"
+          MAJOR=${MAJOR:-1}
+          MINOR=${MINOR:-0}
+          PATCH=${PATCH:-0}
+
+          BUMP="${{ github.event.inputs.release_bump || 'patch' }}"
+          if [ "$BUMP" = "minor" ]; then
+            MINOR=$((MINOR + 1))
+            PATCH=0
+          else
+            PATCH=$((PATCH + 1))
+          fi
+
+          NEXT_VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}"
+          while git rev-parse "v${NEXT_VERSION_NAME}" >/dev/null 2>&1; do
+            PATCH=$((PATCH + 1))
+            NEXT_VERSION_NAME="${MAJOR}.${MINOR}.${PATCH}"
+          done
+
+          TAG_COUNT=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | wc -l | tr -d '[:space:]')
+          MIN_CODE=$((TAG_COUNT + 1))
+          if [ "$BASE_CODE" -ge "$MIN_CODE" ]; then
+            NEXT_VERSION_CODE=$((BASE_CODE + 1))
+          else
+            NEXT_VERSION_CODE=$((MIN_CODE + 1))
+          fi
+
+          echo "version_code=${NEXT_VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${NEXT_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${NEXT_VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Computed release: v${NEXT_VERSION_NAME} (versionCode=${NEXT_VERSION_CODE})"
+
+      - name: Decode signing keystore into temporary runner storage
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KS_FILE="${RUNNER_TEMP}/bluemez-release.keystore"
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+          if [ "$ANDROID_KEY_ALIAS" != "upload" ]; then
+            keytool -changealias \
+              -keystore "$KS_FILE" \
+              -storepass "$ANDROID_KEYSTORE_PASSWORD" \
+              -alias "$ANDROID_KEY_ALIAS" \
+              -destalias "upload" \
+              -keypass "$ANDROID_KEY_PASSWORD"
+          fi
+          echo "KEYSTORE_PATH=${KS_FILE}" >> "$GITHUB_ENV"
+
+      - name: Build signed release APK
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew assembleRelease \
+            -PappVersionCode=${{ steps.version.outputs.version_code }} \
+            -PappVersionName=${{ steps.version.outputs.version_name }} \
+            --stacktrace
+
+      - name: Locate, verify signature, and compute SHA-256 checksum
+        id: apk
+        run: |
+          RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          if [ -z "$RAW_APK" ] || [ ! -f "$RAW_APK" ]; then
+            echo "::error::Release APK was not generated!"
+            exit 1
+          fi
+
+          OUT_NAME="BlueMez-v${{ steps.version.outputs.version_name }}.apk"
+          cp "$RAW_APK" "${RUNNER_TEMP}/${OUT_NAME}"
+
+          APKSIGNER=$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name "apksigner" | sort -V | tail -n1)
+          "$APKSIGNER" verify --verbose --print-certs "${RUNNER_TEMP}/${OUT_NAME}"
+
+          SHA256=$(sha256sum "${RUNNER_TEMP}/${OUT_NAME}" | awk '{print $1}')
+          echo "$SHA256  $OUT_NAME" > "${RUNNER_TEMP}/${OUT_NAME}.sha256"
+
+          echo "apk_path=${RUNNER_TEMP}/${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256_path=${RUNNER_TEMP}/${OUT_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "apk_name=${OUT_NAME}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+
+      - name: Update version.properties in repository
+        run: |
+          cat > version.properties <<EOF
+          VERSION_CODE=${{ steps.version.outputs.version_code }}
+          VERSION_NAME=${{ steps.version.outputs.version_name }}
+          EOF
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.properties
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(release): bump version to v${{ steps.version.outputs.version_name }} (${{ steps.version.outputs.version_code }}) [skip ci]"
+            git push origin HEAD:main || echo "Note: main branch push skipped due to branch protection; release tag remains authoritative."
+          fi
+
+      - name: Generate release notes
+        id: notes
+        run: |
+          PREV_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1 || true)
+          NOTES_FILE="${RUNNER_TEMP}/release_notes.md"
+          {
+            echo "## BlueMez ${{ steps.version.outputs.tag }}"
+            echo ""
+            echo "- **Application ID:** \`com.aistudio.bluemez.kxmzpq\`"
+            echo "- **Version Name:** \`${{ steps.version.outputs.version_name }}\`"
+            echo "- **Version Code:** \`${{ steps.version.outputs.version_code }}\`"
+            echo "- **APK File:** \`${{ steps.apk.outputs.apk_name }}\`"
+            echo "- **SHA-256 Checksum:** \`${{ steps.apk.outputs.sha256 }}\`"
+            echo ""
+            echo "### Changes"
+            if [ -n "$PREV_TAG" ]; then
+              git log "${PREV_TAG}..HEAD" --pretty=format:"- %s (%h)" --no-merges || echo "- Release build from commit ${GITHUB_SHA}"
+            else
+              git log -n 15 --pretty=format:"- %s (%h)" --no-merges || echo "- Initial automated release"
+            fi
+          } > "$NOTES_FILE"
+          echo "notes_file=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release with signed APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: "BlueMez ${{ steps.version.outputs.tag }}"
+          body_path: ${{ steps.notes.outputs.notes_file }}
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            ${{ steps.apk.outputs.apk_path }}
+            ${{ steps.apk.outputs.sha256_path }}
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/bluemez-release.keystore"
