@@ -269,13 +269,16 @@ class BlueMezViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun thumbnailFileFor(transferId: String): java.io.File =
+        container.fileTransferEngine.thumbnailFileFor(transferId)
+
     fun sendFileUri(peerId: String, uri: Uri) {
         viewModelScope.launch {
             val res = container.fileTransferEngine.sendUriToPeer(peerId, uri)
             res.onFailure { err ->
                 _uiNotices.emit(err.message ?: "Failed to queue file transfer")
             }.onSuccess { transfer ->
-                _uiNotices.emit("Encrypting & streaming ${transfer.fileName}...")
+                _uiNotices.emit("Sending ${transfer.fileName} (${(transfer.totalSize / 1024).coerceAtLeast(1)} KB)")
             }
         }
     }

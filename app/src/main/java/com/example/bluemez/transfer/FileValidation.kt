@@ -3,7 +3,7 @@ package com.example.bluemez.transfer
 import java.util.Locale
 
 object FileValidation {
-    const val DEFAULT_CHUNK_SIZE_BYTES = 24 * 1024 // 24 KB bounded streaming chunks
+    const val DEFAULT_CHUNK_SIZE_BYTES = 64 * 1024 // 64 KB bounded streaming chunks (wire-compatible with 24 KB peers)
 
     private val allowedImageMimes = setOf("image/jpeg", "image/jpg", "image/png", "image/webp")
     private val allowedVideoMimes = setOf("video/mp4", "video/webm", "video/3gpp", "video/quicktime")

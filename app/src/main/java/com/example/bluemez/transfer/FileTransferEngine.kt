@@ -30,10 +30,12 @@ import kotlinx.coroutines.flow.launchIn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -41,9 +43,13 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Streaming, Chunked, End-to-End Encrypted File Transfer Engine.
  *
- * - Never loads complete images/videos into RAM.
- * - Encrypts each bounded 24 KB chunk with ECDH+HKDF session key and AES-256-GCM.
- * - Verifies final SHA-256 digest before finalizing received files or marking transfer COMPLETED.
+ * - Optimizes oversized images (downscaling, EXIF rotation, WebP/JPEG compression,
+ *   lightweight preview thumbnails) before Bluetooth transmission.
+ * - Encrypts bounded 64 KB chunks (wire-compatible with older chunk sizes) using
+ *   ECDH+HKDF session keys and AES-256-GCM.
+ * - Uses a persistent buffered output stream on receipt and throttled DB progress writes
+ *   to maximize Bluetooth RFCOMM throughput without UI stalls.
+ * - Verifies final SHA-256 digest before finalizing received files or marking COMPLETED.
  * - Supports cancellation, resume from verified chunk offset, and multi-hop relay forwarding.
  */
 class FileTransferEngine(
@@ -58,6 +64,13 @@ class FileTransferEngine(
 ) {
     private val mediaDir = File(context.filesDir, "media").apply { mkdirs() }
     private val tempDir = File(context.filesDir, "transfer_tmp").apply { mkdirs() }
+    private val thumbsDir = File(context.filesDir, "thumbs").apply { mkdirs() }
+
+    companion object {
+        private const val PROGRESS_UPDATE_INTERVAL_MS = 220L
+        private const val FLUSH_EVERY_N_CHUNKS = 4
+        private const val MAX_CHUNK_SEND_ATTEMPTS = 3
+    }
 
     private data class IncomingSession(
         val transferId: String,
@@ -71,8 +84,19 @@ class FileTransferEngine(
         val tempFile: File,
         var nextExpectedChunk: Int,
         var bytesWritten: Long,
-        val startedAt: Long
-    )
+        val startedAt: Long,
+        var outputStream: BufferedOutputStream? = null,
+        var lastProgressDbUpdateAt: Long = 0L,
+        var chunksSinceFlush: Int = 0
+    ) {
+        fun closeStreamSafely(flush: Boolean = true) {
+            runCatching {
+                if (flush) outputStream?.flush()
+                outputStream?.close()
+            }
+            outputStream = null
+        }
+    }
 
     private data class OutgoingSession(
         val transferId: String,
@@ -120,53 +144,84 @@ class FileTransferEngine(
             }
         }
 
-        val safeName = FileValidation.sanitizeFilename(rawName)
-        val settings = settingsProvider()
         val transferId = UUID.randomUUID().toString()
-        val stagedFile = File(tempDir, "out_${transferId}_$safeName")
-
-        // Stream copy + compute SHA-256 incrementally with bounded 24 KB buffer
-        val digest = MessageDigest.getInstance("SHA-256")
-        var actualSize = 0L
-        val buffer = ByteArray(FileValidation.DEFAULT_CHUNK_SIZE_BYTES)
+        val settings = settingsProvider()
         val maxAllowedBytes = when (category) {
             FileValidation.MediaCategory.IMAGE -> settings.maxImageSizeMb
             FileValidation.MediaCategory.VIDEO -> settings.maxVideoSizeMb
             FileValidation.MediaCategory.DOCUMENT -> settings.maxDocumentSizeMb
         }.toLong() * 1024L * 1024L
 
-        if (reportedSize > maxAllowedBytes) {
-            return@withContext Result.failure(
-                IllegalArgumentException("File exceeds configured ${category.name.lowercase()} limit (${maxAllowedBytes / (1024 * 1024)} MB)")
-            )
-        }
-
         if (!hasEnoughStorage(maxOf(reportedSize, 1024L * 1024L))) {
             return@withContext Result.failure(IllegalStateException("Insufficient device storage to stage file"))
         }
 
-        try {
-            resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(stagedFile).use { output ->
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read <= 0) break
-                        actualSize += read
-                        if (actualSize > maxAllowedBytes) {
-                            stagedFile.delete()
-                            return@withContext Result.failure(
-                                IllegalArgumentException("File exceeds size limit (${maxAllowedBytes / (1024 * 1024)} MB)")
-                            )
+        // For images, resize oversized camera photos, rotate via EXIF, compress to WebP/JPEG, and build preview thumbnail
+        var safeName = FileValidation.sanitizeFilename(rawName)
+        var effectiveMime = rawMime
+        val stagedFile: File
+        var actualSize: Long
+        var sha256Hex: String
+
+        val optimizedImage = if (category == FileValidation.MediaCategory.IMAGE) {
+            ImageOptimizer.optimizeForTransfer(
+                context = context,
+                uri = uri,
+                rawFileName = rawName,
+                rawMimeType = rawMime,
+                outputDir = tempDir,
+                thumbsDir = thumbsDir,
+                transferId = transferId
+            )
+        } else null
+
+        if (optimizedImage != null) {
+            stagedFile = optimizedImage.optimizedFile
+            safeName = optimizedImage.fileName
+            effectiveMime = optimizedImage.mimeType
+            actualSize = optimizedImage.optimizedSizeBytes
+            if (actualSize > maxAllowedBytes) {
+                stagedFile.delete()
+                return@withContext Result.failure(
+                    IllegalArgumentException("Optimized image exceeds limit (${maxAllowedBytes / (1024 * 1024)} MB)")
+                )
+            }
+            sha256Hex = computeFileSha256Hex(stagedFile)
+        } else {
+            if (reportedSize > maxAllowedBytes) {
+                return@withContext Result.failure(
+                    IllegalArgumentException("File exceeds configured ${category.name.lowercase()} limit (${maxAllowedBytes / (1024 * 1024)} MB)")
+                )
+            }
+            stagedFile = File(tempDir, "out_${transferId}_$safeName")
+            val digest = MessageDigest.getInstance("SHA-256")
+            var copied = 0L
+            val buffer = ByteArray(FileValidation.DEFAULT_CHUNK_SIZE_BYTES)
+            try {
+                resolver.openInputStream(uri)?.use { input ->
+                    BufferedOutputStream(FileOutputStream(stagedFile), FileValidation.DEFAULT_CHUNK_SIZE_BYTES).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read <= 0) break
+                            copied += read
+                            if (copied > maxAllowedBytes) {
+                                stagedFile.delete()
+                                return@withContext Result.failure(
+                                    IllegalArgumentException("File exceeds size limit (${maxAllowedBytes / (1024 * 1024)} MB)")
+                                )
+                            }
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
                         }
-                        digest.update(buffer, 0, read)
-                        output.write(buffer, 0, read)
+                        output.flush()
                     }
-                    output.flush()
-                }
-            } ?: return@withContext Result.failure(IllegalStateException("Unable to open selected file"))
-        } catch (e: Exception) {
-            stagedFile.delete()
-            return@withContext Result.failure(e)
+                } ?: return@withContext Result.failure(IllegalStateException("Unable to open selected file"))
+            } catch (e: Exception) {
+                stagedFile.delete()
+                return@withContext Result.failure(e)
+            }
+            actualSize = copied
+            sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
         }
 
         if (actualSize <= 0L) {
@@ -174,7 +229,6 @@ class FileTransferEngine(
             return@withContext Result.failure(IllegalArgumentException("Selected file is empty"))
         }
 
-        val sha256Hex = digest.digest().joinToString("") { "%02x".format(it) }
         val chunkSize = FileValidation.DEFAULT_CHUNK_SIZE_BYTES
         val totalChunks = ((actualSize + chunkSize - 1) / chunkSize).toInt()
         val recipientAgrPub = Base64.decode(peer.agreementPublicKeyBase64, Base64.NO_WRAP)
@@ -189,7 +243,7 @@ class FileTransferEngine(
         val metadata = PayloadCodecs.TransferMetadataPayload(
             transferId = transferId,
             fileName = safeName,
-            mimeType = rawMime,
+            mimeType = effectiveMime,
             totalSize = actualSize,
             chunkSize = chunkSize,
             totalChunks = totalChunks,
@@ -204,7 +258,7 @@ class FileTransferEngine(
             peerId = peerId,
             direction = TransferDirection.OUTGOING,
             fileName = safeName,
-            mimeType = rawMime,
+            mimeType = effectiveMime,
             totalSize = actualSize,
             bytesTransferred = 0L,
             chunkSize = chunkSize,
@@ -282,6 +336,7 @@ class FileTransferEngine(
         }
 
         val startedAt = System.currentTimeMillis()
+        var lastDbUpdate = 0L
         var bytesSent = startFromChunk.toLong() * metadata.chunkSize
         val chunkBuf = ByteArray(metadata.chunkSize)
 
@@ -337,21 +392,41 @@ class FileTransferEngine(
                         )
                     )
 
-                    meshRouter.transmitOrQueuePacket(chunkPacket, transferId)
+                    var sentOk = false
+                    for (attempt in 1..MAX_CHUNK_SEND_ATTEMPTS) {
+                        if (cancelledTransfers.contains(transferId)) break
+                        sentOk = meshRouter.transmitOrQueuePacket(
+                            chunkPacket,
+                            transferId,
+                            persistIfOffline = false
+                        )
+                        if (sentOk) break
+                        kotlinx.coroutines.delay(160L * attempt)
+                    }
+                    if (!sentOk && !cancelledTransfers.contains(transferId)) {
+                        // Fall back to relay queue only if link is genuinely unavailable so interrupted transfers can recover
+                        meshRouter.transmitOrQueuePacket(chunkPacket, transferId, persistIfOffline = true)
+                    }
+
                     bytesSent += read
-                    val elapsedSec = ((System.currentTimeMillis() - startedAt).coerceAtLeast(250L)) / 1000.0
-                    val speed = (bytesSent / elapsedSec).toLong()
-                    fileTransferDao.updateProgress(
-                        transferId = transferId,
-                        bytesTransferred = bytesSent.coerceAtMost(metadata.totalSize),
-                        verifiedChunks = chunkIdx + 1,
-                        speed = speed,
-                        status = TransferStatus.TRANSFERRING,
-                        updatedAt = System.currentTimeMillis()
-                    )
+                    val nowMs = System.currentTimeMillis()
+                    val isFinalChunk = chunkIdx + 1 >= metadata.totalChunks
+                    if (isFinalChunk || nowMs - lastDbUpdate >= PROGRESS_UPDATE_INTERVAL_MS) {
+                        val elapsedSec = ((nowMs - startedAt).coerceAtLeast(200L)) / 1000.0
+                        val speed = (bytesSent / elapsedSec).toLong()
+                        fileTransferDao.updateProgress(
+                            transferId = transferId,
+                            bytesTransferred = bytesSent.coerceAtMost(metadata.totalSize),
+                            verifiedChunks = chunkIdx + 1,
+                            speed = speed,
+                            status = TransferStatus.TRANSFERRING,
+                            updatedAt = nowMs
+                        )
+                        lastDbUpdate = nowMs
+                    }
                 }
             }
-            // Wait for recipient's TRANSFER_ACK before marking COMPLETED!
+            // Wait for recipient's SHA-256 verified TRANSFER_ACK before marking COMPLETED!
             messageDao.updateMessageStatusOnly("att-$transferId", MessageStatus.FORWARDED_TO_NEXT_HOP, System.currentTimeMillis())
         } catch (e: Exception) {
             fileTransferDao.updateStatus(
@@ -404,6 +479,15 @@ class FileTransferEngine(
         val existingChunks = if (tempFile.exists() && meta.chunkSize > 0) {
             (tempFile.length() / meta.chunkSize).toInt().coerceIn(0, meta.totalChunks)
         } else 0
+        // Truncate any partial trailing write beyond verified chunk boundary before resuming
+        val alignedBytes = existingChunks.toLong() * meta.chunkSize
+        if (tempFile.exists() && tempFile.length() > alignedBytes) {
+            runCatching {
+                RandomAccessFile(tempFile, "rw").use { raf -> raf.setLength(alignedBytes) }
+            }
+        }
+        incomingSessions.remove(meta.transferId)?.closeStreamSafely(flush = false)
+        val bufferedOut = BufferedOutputStream(FileOutputStream(tempFile, existingChunks > 0), maxOf(meta.chunkSize, 64 * 1024))
 
         incomingSessions[meta.transferId] = IncomingSession(
             transferId = meta.transferId,
@@ -416,8 +500,9 @@ class FileTransferEngine(
             expectedSha256 = meta.sha256Hex,
             tempFile = tempFile,
             nextExpectedChunk = existingChunks,
-            bytesWritten = existingChunks.toLong() * meta.chunkSize,
-            startedAt = System.currentTimeMillis()
+            bytesWritten = alignedBytes,
+            startedAt = System.currentTimeMillis(),
+            outputStream = bufferedOut
         )
 
         val now = System.currentTimeMillis()
@@ -483,31 +568,42 @@ class FileTransferEngine(
             return
         }
 
-        FileOutputStream(session.tempFile, true).use { fos ->
-            fos.write(decrypted)
-            fos.flush()
+        val out = session.outputStream ?: BufferedOutputStream(FileOutputStream(session.tempFile, true), 64 * 1024).also {
+            session.outputStream = it
         }
-
+        out.write(decrypted)
+        session.chunksSinceFlush += 1
         session.nextExpectedChunk += 1
         session.bytesWritten += decrypted.size
-        val elapsedSec = ((System.currentTimeMillis() - session.startedAt).coerceAtLeast(250L)) / 1000.0
-        val speed = (session.bytesWritten / elapsedSec).toLong()
 
-        fileTransferDao.updateProgress(
-            transferId = session.transferId,
-            bytesTransferred = session.bytesWritten.coerceAtMost(session.totalSize),
-            verifiedChunks = session.nextExpectedChunk,
-            speed = speed,
-            status = TransferStatus.TRANSFERRING,
-            updatedAt = System.currentTimeMillis()
-        )
+        val isFinalChunk = session.nextExpectedChunk >= session.totalChunks
+        if (isFinalChunk || session.chunksSinceFlush >= FLUSH_EVERY_N_CHUNKS) {
+            out.flush()
+            session.chunksSinceFlush = 0
+        }
 
-        if (session.nextExpectedChunk >= session.totalChunks) {
+        val nowMs = System.currentTimeMillis()
+        if (isFinalChunk || nowMs - session.lastProgressDbUpdateAt >= PROGRESS_UPDATE_INTERVAL_MS) {
+            val elapsedSec = ((nowMs - session.startedAt).coerceAtLeast(200L)) / 1000.0
+            val speed = (session.bytesWritten / elapsedSec).toLong()
+            fileTransferDao.updateProgress(
+                transferId = session.transferId,
+                bytesTransferred = session.bytesWritten.coerceAtMost(session.totalSize),
+                verifiedChunks = session.nextExpectedChunk,
+                speed = speed,
+                status = TransferStatus.TRANSFERRING,
+                updatedAt = nowMs
+            )
+            session.lastProgressDbUpdateAt = nowMs
+        }
+
+        if (isFinalChunk) {
             finalizeIncomingTransfer(session)
         }
     }
 
     private suspend fun finalizeIncomingTransfer(session: IncomingSession) {
+        session.closeStreamSafely(flush = true)
         val actualSha = computeFileSha256Hex(session.tempFile)
         if (!actualSha.equals(session.expectedSha256, ignoreCase = true)) {
             failIncomingTransfer(session, "SHA-256 verification failed after transfer")
@@ -556,6 +652,7 @@ class FileTransferEngine(
     }
 
     private suspend fun failIncomingTransfer(session: IncomingSession, reason: String) {
+        session.closeStreamSafely(flush = false)
         fileTransferDao.updateStatus(
             transferId = session.transferId,
             status = TransferStatus.FAILED,
@@ -637,7 +734,10 @@ class FileTransferEngine(
     private suspend fun handleTransferCancel(packet: MeshPacket) {
         val ctrl = runCatching { PayloadCodecs.decodeTransferControl(packet.payload) }.getOrNull() ?: return
         cancelledTransfers.add(ctrl.transferId)
-        incomingSessions.remove(ctrl.transferId)?.tempFile?.delete()
+        incomingSessions.remove(ctrl.transferId)?.let {
+            it.closeStreamSafely(flush = false)
+            it.tempFile.delete()
+        }
         outgoingSessions.remove(ctrl.transferId)?.job?.cancel()
         fileTransferDao.updateStatus(
             transferId = ctrl.transferId,
@@ -653,7 +753,10 @@ class FileTransferEngine(
         scope.launch {
             val transfer = fileTransferDao.getTransfer(transferId)
             outgoingSessions.remove(transferId)?.job?.cancel()
-            incomingSessions.remove(transferId)?.tempFile?.delete()
+            incomingSessions.remove(transferId)?.let {
+                it.closeStreamSafely(flush = false)
+                it.tempFile.delete()
+            }
             fileTransferDao.updateStatus(
                 transferId = transferId,
                 status = TransferStatus.CANCELLED,
@@ -745,14 +848,20 @@ class FileTransferEngine(
         }.getOrDefault(true)
     }
 
+    fun thumbnailFileFor(transferId: String): File = File(thumbsDir, "$transferId.jpg")
+
     fun clearTransferFiles() {
+        incomingSessions.values.forEach { it.closeStreamSafely(flush = false) }
+        incomingSessions.clear()
         mediaDir.listFiles()?.forEach { it.delete() }
         tempDir.listFiles()?.forEach { it.delete() }
+        thumbsDir.listFiles()?.forEach { it.delete() }
     }
 
     fun getMediaStorageUsedBytes(): Long {
         val mediaSize = mediaDir.listFiles()?.sumOf { it.length() } ?: 0L
         val tempSize = tempDir.listFiles()?.sumOf { it.length() } ?: 0L
-        return mediaSize + tempSize
+        val thumbSize = thumbsDir.listFiles()?.sumOf { it.length() } ?: 0L
+        return mediaSize + tempSize + thumbSize
     }
 }

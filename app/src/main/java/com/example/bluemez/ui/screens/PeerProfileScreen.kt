@@ -6,12 +6,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
@@ -31,6 +40,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -46,8 +56,12 @@ import androidx.compose.ui.unit.dp
 import com.example.bluemez.crypto.CryptoEngine
 import com.example.bluemez.data.PeerEntity
 import com.example.bluemez.data.TrustStatus
+import com.example.bluemez.ui.components.CircularLedRing
+import com.example.bluemez.ui.components.LedStatusPill
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.DeepNavy
+import com.example.ui.theme.ElectricBlue
+import com.example.ui.theme.RelayAmber
 import com.example.ui.theme.VerifiedEmerald
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,9 +82,15 @@ fun PeerProfileScreen(
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
-                title = { Text("Peer Identity & Trust") },
+                windowInsets = TopAppBarDefaults.windowInsets,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
+                title = { Text("Peer Identity") },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("peer_profile_back")) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -89,13 +109,64 @@ fun PeerProfileScreen(
                 Text("Peer not found", style = MaterialTheme.typography.titleMedium)
             }
         } else {
+            val trustColor = when (peer.trustStatus) {
+                TrustStatus.TRUSTED -> VerifiedEmerald
+                TrustStatus.KEY_CHANGED -> RelayAmber
+                TrustStatus.REVOKED -> MaterialTheme.colorScheme.error
+                TrustStatus.UNVERIFIED -> CyanAccent
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(innerPadding),
+                    .padding(innerPadding)
+                    .consumeWindowInsets(innerPadding)
+                    .windowInsetsPadding(
+                        WindowInsets.navigationBars
+                            .union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)
+                    ),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                item {
+                    Surface(
+                        shape = MaterialTheme.shapes.extraLarge,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularLedRing(
+                                size = 84.dp,
+                                ringWidth = 2.4.dp,
+                                accentColor = trustColor,
+                                secondaryAccent = ElectricBlue,
+                                isActive = peer.trustStatus == TrustStatus.TRUSTED,
+                                coreColor = MaterialTheme.colorScheme.surfaceContainer
+                            ) {
+                                Text(
+                                    text = peer.displayTitle.take(2).uppercase(),
+                                    style = MaterialTheme.typography.headlineSmall
+                                )
+                            }
+                            Text(peer.displayTitle, style = MaterialTheme.typography.headlineSmall)
+                            Text(
+                                text = "ID ${peer.peerId.take(16)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LedStatusPill(label = peer.trustStatus.name, color = trustColor)
+                        }
+                    }
+                }
+
+                // Local Friend Rename
                 item {
                     Surface(
                         shape = MaterialTheme.shapes.large,
@@ -106,46 +177,26 @@ fun PeerProfileScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(peer.displayTitle, style = MaterialTheme.typography.headlineSmall)
-                            Text("Remote Device Name: ${peer.deviceName}", style = MaterialTheme.typography.bodySmall)
-                            Text("Stable Peer ID: ${peer.peerId}", style = MaterialTheme.typography.labelSmall)
-                            Text("Trust Status: ${peer.trustStatus.name}", style = MaterialTheme.typography.labelMedium, color = if (peer.trustStatus == TrustStatus.TRUSTED) VerifiedEmerald else CyanAccent)
-                        }
-                    }
-                }
-
-                // Local Friend Rename
-                item {
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text("Local Friend Name", style = MaterialTheme.typography.titleSmall)
+                            Text("Local Name", style = MaterialTheme.typography.titleSmall)
                             OutlinedTextField(
                                 value = nameDraft,
                                 onValueChange = { nameDraft = it },
-                                label = { Text("Custom display name") },
+                                label = { Text("Custom name on this device") },
                                 singleLine = true,
+                                shape = MaterialTheme.shapes.medium,
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            Text(
-                                text = "Custom names are stored locally on your device and never rename the remote phone.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Button(onClick = { onRename(nameDraft) }) {
-                                    Text("Save Local Name")
+                                Button(onClick = { onRename(nameDraft) }, shape = CircleShape) {
+                                    Text("Save")
                                 }
-                                FilledTonalButton(onClick = { onToggleFriend(!peer.isFriend) }) {
-                                    Icon(Icons.Default.PersonAdd, contentDescription = null)
+                                FilledTonalButton(
+                                    onClick = { onToggleFriend(!peer.isFriend) },
+                                    shape = CircleShape
+                                ) {
+                                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (peer.isFriend) "Saved Friend" else "Add Friend")
+                                    Text(if (peer.isFriend) "Saved" else "Add Friend")
                                 }
                             }
                         }
@@ -155,38 +206,40 @@ fun PeerProfileScreen(
                 // Cryptographic Verification Matrix & SAS Code
                 item {
                     Surface(
-                        shape = MaterialTheme.shapes.medium,
+                        shape = MaterialTheme.shapes.large,
                         color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
-                            modifier = Modifier.padding(16.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text("Identity Fingerprint Verification", style = MaterialTheme.typography.titleSmall)
+                            Text("Verification Code", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "6-Digit SAS Code: $sasCode",
+                                text = sasCode,
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = CyanAccent
                             )
                             FingerprintQrMatrix(
                                 seed = peer.fingerprint.ifBlank { peer.peerId },
-                                modifier = Modifier.size(160.dp)
+                                modifier = Modifier.size(152.dp)
                             )
                             Text(
-                                text = peer.fingerprint.ifBlank { "Public key not yet exchanged" },
+                                text = peer.fingerprint.ifBlank { "Key not exchanged yet" },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(onClick = onApproveTrust) {
-                                    Icon(Icons.Default.VerifiedUser, contentDescription = null)
+                                Button(onClick = onApproveTrust, shape = CircleShape) {
+                                    Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("Verify Trust")
+                                    Text("Trust")
                                 }
-                                OutlinedButton(onClick = onRevokeTrust) {
-                                    Icon(Icons.Default.Block, contentDescription = null)
+                                OutlinedButton(onClick = onRevokeTrust, shape = CircleShape) {
+                                    Icon(Icons.Default.Block, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("Revoke")
                                 }
@@ -204,18 +257,20 @@ fun PeerProfileScreen(
                         if (!peer.bluetoothAddress.isNullOrBlank()) {
                             FilledTonalButton(
                                 onClick = { onReconnect(peer.bluetoothAddress) },
+                                shape = CircleShape,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Default.Link, contentDescription = null)
+                                Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
                                 Text("Reconnect")
                             }
                         }
                         OutlinedButton(
                             onClick = onRemoveFriend,
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.Delete, contentDescription = null)
+                            Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Remove")
                         }

@@ -31,10 +31,13 @@ private val BlueMezDarkColorScheme = darkColorScheme(
     onSurface = Color(0xFFEAF1FF),
     surfaceVariant = NavySurface,
     onSurfaceVariant = Color(0xFFA9BDD9),
+    surfaceContainerLowest = MidnightNavy,
     surfaceContainerLow = DeepNavy,
     surfaceContainer = NavySurface,
     surfaceContainerHigh = NavySurfaceElevated,
+    surfaceContainerHighest = Color(0xFF1C3156),
     outline = NavyOutline,
+    outlineVariant = Color(0xFF1A2D4F),
     error = AlertCoral,
     onError = Color.White
 )
@@ -56,19 +59,21 @@ private val BlueMezLightColorScheme = lightColorScheme(
     onSurface = LightNavyInk,
     surfaceVariant = LightSurfaceVariant,
     onSurfaceVariant = LightSlateInk,
+    surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = LightSurface,
     surfaceContainer = LightSurfaceVariant,
     surfaceContainerHigh = Color(0xFFD9E6F7),
+    surfaceContainerHighest = Color(0xFFCBDDF4),
     outline = LightOutline,
     error = Color(0xFFD32F2F),
     onError = Color.White
 )
 
 val BlueMezShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 enum class ThemePreference {
@@ -77,7 +82,7 @@ enum class ThemePreference {
 
 @Composable
 fun BlueMezTheme(
-    themePreference: ThemePreference = ThemePreference.SYSTEM,
+    themePreference: ThemePreference = ThemePreference.DARK,
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {

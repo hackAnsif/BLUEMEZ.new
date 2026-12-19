@@ -16,13 +16,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,12 +41,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
-import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PhotoLibrary
@@ -46,6 +55,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -53,13 +63,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -67,21 +80,31 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
 import com.example.bluemez.data.ConversationSummaryRow
+import com.example.bluemez.data.FileTransferEntity
 import com.example.bluemez.data.MessageEntity
 import com.example.bluemez.data.MessageStatus
 import com.example.bluemez.data.PeerConnectivityStatus
 import com.example.bluemez.data.PeerEntity
+import com.example.bluemez.data.TransferStatus
 import com.example.bluemez.data.TrustStatus
+import com.example.bluemez.ui.components.CircularLedRing
+import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.RelayAmber
 import com.example.ui.theme.VerifiedEmerald
 import java.io.File
@@ -98,7 +121,7 @@ fun ChatsScreen(
     onOpenPeerProfile: (String) -> Unit
 ) {
     var query by remember { mutableStateOf("") }
-    val summaryByPeer = summaries.associateBy { it.conversationPeerId }
+    val summaryByPeer = remember(summaries) { summaries.associateBy { it.conversationPeerId } }
     val filteredPeers = remember(peers, query) {
         if (query.isBlank()) peers
         else peers.filter {
@@ -110,18 +133,35 @@ fun ChatsScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .topSafeAreaPadding()
+            .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(text = "Encrypted Chats", style = MaterialTheme.typography.headlineMedium)
+        MinimalScreenHeader(
+            title = "Chats",
+            subtitle = if (peers.isEmpty()) "Offline encrypted mesh" else "${peers.size} peer${if (peers.size == 1) "" else "s"} • E2EE"
+        )
 
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("Search friends or peer IDs...") },
+            placeholder = { Text("Search peers...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            trailingIcon = {
+                if (query.isNotBlank()) {
+                    IconButton(onClick = { query = "" }) {
+                        Icon(Icons.Default.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
             singleLine = true,
-            shape = MaterialTheme.shapes.large,
+            shape = CircleShape,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                unfocusedBorderColor = Color.Transparent,
+                focusedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.6f)
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("chats_search_input")
@@ -131,32 +171,48 @@ fun ChatsScreen(
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(24.dp)
                 ) {
+                    CircularLedRing(
+                        size = 88.dp,
+                        ringWidth = 2.5.dp,
+                        accentColor = CyanAccent,
+                        secondaryAccent = ElectricBlue,
+                        isActive = true,
+                        onClick = onOpenDiscovery
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Lock,
+                            contentDescription = "Discover peers",
+                            tint = CyanAccent,
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
                     Text(
-                        text = "No friends or mesh peers yet",
+                        text = if (query.isBlank()) "No peers connected yet" else "No matching peers",
                         style = MaterialTheme.typography.titleMedium
                     )
                     Text(
-                        text = "Scan nearby Bluetooth devices or connect through a relay friend to start chatting.",
+                        text = "Scan nearby Bluetooth devices to start an encrypted conversation.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
                     )
                     TextButton(onClick = onOpenDiscovery) {
-                        Text("Open Nearby Discovery")
+                        Text("Discover Nearby")
                     }
                 }
             }
         } else {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 16.dp)
+                contentPadding = PaddingValues(bottom = 20.dp)
             ) {
                 items(filteredPeers, key = { it.peerId }) { peer ->
-                    val summary = summaryByPeer[peer.peerId]
                     PeerChatListItem(
                         peer = peer,
-                        summary = summary,
+                        summary = summaryByPeer[peer.peerId],
                         onOpenChat = { onOpenChat(peer.peerId) },
                         onOpenProfile = { onOpenPeerProfile(peer.peerId) }
                     )
@@ -173,17 +229,24 @@ private fun PeerChatListItem(
     onOpenChat: () -> Unit,
     onOpenProfile: () -> Unit
 ) {
-    val routeDescription = when (peer.connectivityStatus) {
-        PeerConnectivityStatus.DIRECTLY_CONNECTED -> "Directly connected • 1 hop"
-        PeerConnectivityStatus.REACHABLE_ONE_RELAY -> "Reachable through 1 relay • 2 hops"
-        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> "Reachable via mesh • ${peer.hopCount} hops"
-        PeerConnectivityStatus.TEMPORARILY_UNREACHABLE -> "Temporarily unreachable"
-        PeerConnectivityStatus.ROUTE_UNAVAILABLE -> "Route unavailable"
+    val (ringColor, isLive) = when (peer.connectivityStatus) {
+        PeerConnectivityStatus.DIRECTLY_CONNECTED -> VerifiedEmerald to true
+        PeerConnectivityStatus.REACHABLE_ONE_RELAY,
+        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> CyanAccent to true
+        PeerConnectivityStatus.TEMPORARILY_UNREACHABLE -> RelayAmber to false
+        else -> MaterialTheme.colorScheme.outline to false
+    }
+    val routeBadge = when (peer.connectivityStatus) {
+        PeerConnectivityStatus.DIRECTLY_CONNECTED -> "Direct • 1 hop"
+        PeerConnectivityStatus.REACHABLE_ONE_RELAY -> "Relay • 2 hops"
+        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> "Mesh • ${peer.hopCount} hops"
+        PeerConnectivityStatus.TEMPORARILY_UNREACHABLE -> "Unreachable"
+        PeerConnectivityStatus.ROUTE_UNAVAILABLE -> "No route"
         PeerConnectivityStatus.OFFLINE -> "Offline"
     }
 
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier
             .fillMaxWidth()
@@ -191,25 +254,32 @@ private fun PeerChatListItem(
             .testTag("chat_peer_card_${peer.peerId.take(6)}")
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(46.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer)
-                    .clickable(onClick = onOpenProfile),
-                contentAlignment = Alignment.Center
+            CircularLedRing(
+                size = 52.dp,
+                ringWidth = 1.8.dp,
+                accentColor = ringColor,
+                secondaryAccent = ElectricBlue,
+                isActive = isLive,
+                showSoftGlow = isLive,
+                coreColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                onClick = onOpenProfile
             ) {
                 Text(
                     text = peer.displayTitle.take(2).uppercase(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
-            Column(modifier = Modifier.weight(1f)) {
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -226,30 +296,33 @@ private fun PeerChatListItem(
                             Icons.Default.VerifiedUser,
                             contentDescription = "Trusted",
                             tint = VerifiedEmerald,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     } else if (peer.trustStatus == TrustStatus.KEY_CHANGED) {
                         Icon(
                             Icons.Default.Warning,
                             contentDescription = "Key changed",
                             tint = RelayAmber,
-                            modifier = Modifier.size(16.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
                 Text(
-                    text = summary?.lastBody ?: routeDescription,
+                    text = summary?.lastBody ?: routeBadge,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Text(
-                    text = routeDescription,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.secondary
-                )
+                if (summary != null) {
+                    Text(
+                        text = routeBadge,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ringColor
+                    )
+                }
             }
+
             if ((summary?.unreadCount ?: 0) > 0) {
                 Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary) {
                     Text(
@@ -270,6 +343,8 @@ fun ChatScreen(
     peer: PeerEntity?,
     peerId: String,
     messages: List<MessageEntity>,
+    transfersById: Map<String, FileTransferEntity>,
+    thumbnailFor: (String) -> File,
     onBack: () -> Unit,
     onOpenProfile: () -> Unit,
     onMarkRead: () -> Unit,
@@ -278,13 +353,17 @@ fun ChatScreen(
     onDeleteMessage: (String) -> Unit,
     onDeleteConversation: () -> Unit,
     onReactMessage: (String, String) -> Unit,
-    onSendMediaUri: (Uri) -> Unit
+    onSendMediaUri: (Uri) -> Unit,
+    onCancelTransfer: (String) -> Unit,
+    onRetryTransfer: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     var draft by remember { mutableStateOf("") }
     var searchQuery by remember { mutableStateOf("") }
     var showSearch by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
+    var showAttachMenu by remember { mutableStateOf(false) }
     var showStatusLegend by remember { mutableStateOf(false) }
     var replyTarget by remember { mutableStateOf<MessageEntity?>(null) }
     var selectedMessage by remember { mutableStateOf<MessageEntity?>(null) }
@@ -303,43 +382,100 @@ fun ChatScreen(
         if (uri != null) onSendMediaUri(uri)
     }
 
-    LaunchedEffect(peerId, messages.size) {
-        onMarkRead()
-        if (messages.isNotEmpty() && !showSearch) {
-            listState.animateScrollToItem(messages.lastIndex)
-        }
-    }
-
     val visibleMessages = remember(messages, searchQuery, showSearch) {
         if (!showSearch || searchQuery.isBlank()) messages
         else messages.filter { it.body.contains(searchQuery, ignoreCase = true) }
     }
 
+    // Track keyboard visibility cleanly without jarring recompositions
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val isKeyboardOpen by remember(imeBottomPx) { derivedStateOf { imeBottomPx > 0 } }
+    val isNearBottom by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount
+            if (total == 0) true
+            else {
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                lastVisible >= total - 3
+            }
+        }
+    }
+
+    // Scroll smoothly when new messages arrive
+    LaunchedEffect(peerId, messages.size) {
+        onMarkRead()
+        if (visibleMessages.isNotEmpty() && !showSearch && (isNearBottom || messages.lastOrNull()?.isOutgoing == true)) {
+            listState.animateScrollToItem(visibleMessages.lastIndex)
+        }
+    }
+
+    // Keep latest message visible directly above the keyboard when the keyboard opens
+    LaunchedEffect(isKeyboardOpen) {
+        if (isKeyboardOpen && visibleMessages.isNotEmpty() && !showSearch && isNearBottom) {
+            listState.animateScrollToItem(visibleMessages.lastIndex)
+        }
+    }
+
+    val (ringColor, isLive) = when (peer?.connectivityStatus) {
+        PeerConnectivityStatus.DIRECTLY_CONNECTED -> VerifiedEmerald to true
+        PeerConnectivityStatus.REACHABLE_ONE_RELAY,
+        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> CyanAccent to true
+        else -> RelayAmber to false
+    }
+
     val routeText = when (peer?.connectivityStatus) {
-        PeerConnectivityStatus.DIRECTLY_CONNECTED -> "Direct Bluetooth • 1 hop"
-        PeerConnectivityStatus.REACHABLE_ONE_RELAY -> "Reachable through relay • 2 hops"
-        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> "Mesh route • ${peer.hopCount} hops"
-        PeerConnectivityStatus.TEMPORARILY_UNREACHABLE -> "Unreachable • messages queued"
-        else -> "Offline • store-and-forward ready"
+        PeerConnectivityStatus.DIRECTLY_CONNECTED -> "Direct Bluetooth • E2EE"
+        PeerConnectivityStatus.REACHABLE_ONE_RELAY -> "1 Relay • 2 hops"
+        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> "Mesh • ${peer.hopCount} hops"
+        PeerConnectivityStatus.TEMPORARILY_UNREACHABLE -> "Unreachable • queued"
+        else -> "Offline • store & forward"
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             TopAppBar(
+                windowInsets = TopAppBarDefaults.windowInsets,
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                ),
                 title = {
-                    Column(modifier = Modifier.clickable(onClick = onOpenProfile)) {
-                        Text(
-                            text = peer?.displayTitle ?: "Peer ${peerId.take(8)}",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = routeText,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        modifier = Modifier.clickable(onClick = onOpenProfile),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularLedRing(
+                            size = 40.dp,
+                            ringWidth = 1.6.dp,
+                            accentColor = ringColor,
+                            secondaryAccent = ElectricBlue,
+                            isActive = isLive,
+                            showSoftGlow = isLive,
+                            coreColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = (peer?.displayTitle ?: peerId).take(2).uppercase(),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = peer?.displayTitle ?: "Peer ${peerId.take(8)}",
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = routeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ringColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 },
                 navigationIcon = {
@@ -348,26 +484,35 @@ fun ChatScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { showSearch = !showSearch }) {
-                        Icon(Icons.Default.Search, contentDescription = "Search messages")
-                    }
-                    IconButton(onClick = { showStatusLegend = true }) {
-                        Icon(Icons.Default.Info, contentDescription = "Delivery status guide")
-                    }
                     Box {
                         IconButton(onClick = { showMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Conversation options")
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
                             DropdownMenuItem(
-                                text = { Text("Peer Identity & Encryption") },
+                                text = { Text(if (showSearch) "Hide Search" else "Search Messages") },
+                                onClick = {
+                                    showMenu = false
+                                    showSearch = !showSearch
+                                    if (!showSearch) searchQuery = ""
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Delivery Status Guide") },
+                                onClick = {
+                                    showMenu = false
+                                    showStatusLegend = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Peer Identity & Trust") },
                                 onClick = {
                                     showMenu = false
                                     onOpenProfile()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Delete Conversation") },
+                                text = { Text("Delete Conversation", color = MaterialTheme.colorScheme.error) },
                                 onClick = {
                                     showMenu = false
                                     onDeleteConversation()
@@ -383,6 +528,15 @@ fun ChatScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .consumeWindowInsets(innerPadding)
+                .windowInsetsPadding(
+                    WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                )
+                .windowInsetsPadding(
+                    WindowInsets.navigationBars
+                        .union(WindowInsets.ime)
+                        .only(WindowInsetsSides.Bottom)
+                )
         ) {
             if (showSearch) {
                 OutlinedTextField(
@@ -398,6 +552,7 @@ fun ChatScreen(
                         }
                     },
                     singleLine = true,
+                    shape = CircleShape,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
@@ -406,57 +561,119 @@ fun ChatScreen(
 
             if (peer?.trustStatus == TrustStatus.UNVERIFIED || peer?.trustStatus == TrustStatus.KEY_CHANGED) {
                 Surface(
-                    color = RelayAmber.copy(alpha = 0.16f),
+                    color = RelayAmber.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
                         .clickable(onClick = onOpenProfile)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = RelayAmber, modifier = Modifier.size(18.dp))
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = RelayAmber,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Text(
                             text = if (peer.trustStatus == TrustStatus.KEY_CHANGED)
-                                "Identity key changed! Tap to verify before trusting."
-                            else "Peer identity unverified. Tap to compare SAS code.",
-                            style = MaterialTheme.typography.bodySmall
+                                "Key changed — tap to verify identity"
+                            else "Unverified peer — tap to compare SAS code",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
             }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(visibleMessages, key = { it.messageId }) { msg ->
-                    ChatMessageBubble(
-                        message = msg,
-                        onLongClickOrTap = { selectedMessage = msg },
-                        onRetry = { onRetryMessage(msg.messageId) },
-                        onOpenAttachment = { path ->
-                            openLocalAttachment(context, path)
+            // Messages area or sleek Circular LED empty hub
+            if (visibleMessages.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        modifier = Modifier.padding(24.dp)
+                    ) {
+                        CircularLedRing(
+                            size = 112.dp,
+                            ringWidth = 2.5.dp,
+                            accentColor = ringColor,
+                            secondaryAccent = ElectricBlue,
+                            isActive = true,
+                            coreColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Lock,
+                                contentDescription = "End-to-end encrypted link",
+                                tint = ringColor,
+                                modifier = Modifier.size(34.dp)
+                            )
                         }
-                    )
+                        Text(
+                            text = if (showSearch && searchQuery.isNotBlank()) "No matching messages"
+                            else "Encrypted Offline Channel",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = if (isLive) "Connected and ready. Messages stay on-device and end-to-end encrypted."
+                            else "Messages will encrypt and queue until a mesh route becomes available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(visibleMessages, key = { it.messageId }) { msg ->
+                        val transfer = msg.attachmentTransferId?.let { transfersById[it] }
+                        val thumbFile = msg.attachmentTransferId?.let { thumbnailFor(it) }
+                        ChatMessageBubble(
+                            message = msg,
+                            transfer = transfer,
+                            thumbnailFile = thumbFile,
+                            onLongClickOrTap = { selectedMessage = msg },
+                            onRetry = { onRetryMessage(msg.messageId) },
+                            onCancelTransfer = { tid -> onCancelTransfer(tid) },
+                            onRetryTransfer = { tid -> onRetryTransfer(tid) },
+                            onOpenAttachment = { path -> openLocalAttachment(context, path) }
+                        )
+                    }
                 }
             }
 
             if (replyTarget != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.Reply, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Icon(
+                            Icons.AutoMirrored.Filled.Reply,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = replyTarget!!.body,
@@ -465,17 +682,21 @@ fun ChatScreen(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = { replyTarget = null }, modifier = Modifier.size(28.dp)) {
-                            Icon(Icons.Default.Close, contentDescription = "Cancel reply", modifier = Modifier.size(16.dp))
+                        // Full 48.dp touch target preserved
+                        IconButton(onClick = { replyTarget = null }) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = "Cancel reply",
+                                modifier = Modifier.size(18.dp)
+                            )
                         }
                     }
                 }
             }
 
-            // Message Composer
+            // Sleek Rounded Message Composer with single Attach button & Circular LED Send Ring
             Surface(
-                tonalElevation = 3.dp,
-                color = MaterialTheme.colorScheme.surfaceContainer,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -483,51 +704,96 @@ fun ChatScreen(
                         .padding(horizontal = 8.dp, vertical = 8.dp)
                         .fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    IconButton(
-                        onClick = {
-                            photoPicker.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                    Box {
+                        IconButton(
+                            onClick = { showAttachMenu = true },
+                            modifier = Modifier.testTag("attach_media_button")
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Default.Add,
+                                        contentDescription = "Attach media or file",
+                                        tint = MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Photo or Video") },
+                                leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                                onClick = {
+                                    showAttachMenu = false
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                    )
+                                }
                             )
-                        },
-                        modifier = Modifier.testTag("attach_media_button")
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = "Send Image or Video")
+                            DropdownMenuItem(
+                                text = { Text("Document / File") },
+                                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                                onClick = {
+                                    showAttachMenu = false
+                                    documentPicker.launch(
+                                        arrayOf("application/pdf", "text/plain", "application/zip", "application/*")
+                                    )
+                                }
+                            )
+                        }
                     }
-                    IconButton(
-                        onClick = {
-                            documentPicker.launch(arrayOf("application/pdf", "text/plain", "application/zip", "application/*"))
-                        },
-                        modifier = Modifier.testTag("attach_doc_button")
-                    ) {
-                        Icon(Icons.Default.AttachFile, contentDescription = "Send Document")
-                    }
+
                     OutlinedTextField(
                         value = draft,
                         onValueChange = { draft = it },
-                        placeholder = { Text("Encrypted message (EN / മലയാളം)...") },
+                        placeholder = { Text("Message (EN / മലയാളം)...") },
                         maxLines = 4,
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(26.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                            focusedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+                        ),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("chat_message_input")
                     )
-                    IconButton(
-                        onClick = {
-                            val r = replyTarget
-                            onSendMessage(draft, r?.messageId, r?.body?.take(60))
-                            draft = ""
-                            replyTarget = null
-                        },
-                        enabled = draft.isNotBlank(),
-                        modifier = Modifier.testTag("send_message_button")
+
+                    val canSend = draft.isNotBlank()
+                    CircularLedRing(
+                        size = 48.dp,
+                        ringWidth = 1.6.dp,
+                        accentColor = if (canSend) CyanAccent else MaterialTheme.colorScheme.outline,
+                        secondaryAccent = ElectricBlue,
+                        isActive = canSend,
+                        showSoftGlow = canSend,
+                        coreColor = if (canSend) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.testTag("send_message_button"),
+                        onClick = if (canSend) {
+                            {
+                                val r = replyTarget
+                                onSendMessage(draft, r?.messageId, r?.body?.take(60))
+                                draft = ""
+                                replyTarget = null
+                            }
+                        } else null
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.Send,
                             contentDescription = "Send",
-                            tint = if (draft.isNotBlank()) MaterialTheme.colorScheme.primary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = if (canSend) CyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
                         )
                     }
                 }
@@ -542,7 +808,7 @@ fun ChatScreen(
             title = { Text("Message Options") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf("👍", "❤️", "🔥", "✅").forEach { emoji ->
                             TextButton(onClick = {
                                 onReactMessage(msg.messageId, emoji)
@@ -598,12 +864,12 @@ fun ChatScreen(
             title = { Text("Delivery Status Guide") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("• Pending / Queued for relay: Saved encrypted on device until a mesh route opens.", style = MaterialTheme.typography.bodySmall)
-                    Text("• Sending: Transmitting over RFCOMM socket.", style = MaterialTheme.typography.bodySmall)
-                    Text("• Forwarded to next hop: A relay accepted the encrypted packet (not final delivery yet).", style = MaterialTheme.typography.bodySmall)
-                    Text("• Delivered: Intended recipient verified and stored the message (E2E ACK received).", style = MaterialTheme.typography.bodySmall)
-                    Text("• Read: Recipient opened the conversation.", style = MaterialTheme.typography.bodySmall)
-                    Text("• Failed: Blocked or rejected; tap Retry to resend.", style = MaterialTheme.typography.bodySmall)
+                    Text("• Queued: Saved encrypted on device until a route opens.", style = MaterialTheme.typography.bodySmall)
+                    Text("• Sending: Transmitting over Bluetooth RFCOMM.", style = MaterialTheme.typography.bodySmall)
+                    Text("• Forwarded: Accepted by a relay node (not final delivery yet).", style = MaterialTheme.typography.bodySmall)
+                    Text("• Delivered: Verified by recipient (SHA-256 / E2E ACK).", style = MaterialTheme.typography.bodySmall)
+                    Text("• Read: Recipient opened the chat.", style = MaterialTheme.typography.bodySmall)
+                    Text("• Failed: Blocked or interrupted; tap Retry.", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -616,37 +882,52 @@ fun ChatScreen(
 @Composable
 private fun ChatMessageBubble(
     message: MessageEntity,
+    transfer: FileTransferEntity?,
+    thumbnailFile: File?,
     onLongClickOrTap: () -> Unit,
     onRetry: () -> Unit,
+    onCancelTransfer: (String) -> Unit,
+    onRetryTransfer: (String) -> Unit,
     onOpenAttachment: (String) -> Unit
 ) {
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
-    val bubbleColor = if (message.isOutgoing) {
-        MaterialTheme.colorScheme.primaryContainer
+    val bubbleBrush = if (message.isOutgoing) {
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.primaryContainer,
+                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+            )
+        )
     } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
+        Brush.linearGradient(
+            listOf(
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+                MaterialTheme.colorScheme.surfaceContainer
+            )
+        )
     }
     val textColor = if (message.isOutgoing) {
         MaterialTheme.colorScheme.onPrimaryContainer
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val bubbleShape = RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = if (message.isOutgoing) 22.dp else 6.dp,
+        bottomEnd = if (message.isOutgoing) 6.dp else 22.dp
+    )
     val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = alignment
     ) {
-        Surface(
-            shape = RoundedCornerShape(
-                topStart = 18.dp,
-                topEnd = 18.dp,
-                bottomStart = if (message.isOutgoing) 18.dp else 4.dp,
-                bottomEnd = if (message.isOutgoing) 4.dp else 18.dp
-            ),
-            color = bubbleColor,
+        Box(
             modifier = Modifier
                 .widthIn(max = 310.dp)
+                .clip(bubbleShape)
+                .background(bubbleBrush)
                 .clickable(onClick = onLongClickOrTap)
         ) {
             Column(
@@ -655,8 +936,8 @@ private fun ChatMessageBubble(
             ) {
                 if (!message.replyToPreview.isNullOrBlank()) {
                     Surface(
-                        color = Color.Black.copy(alpha = 0.12f),
-                        shape = RoundedCornerShape(8.dp)
+                        color = Color.Black.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(10.dp)
                     ) {
                         Text(
                             text = message.replyToPreview,
@@ -668,24 +949,87 @@ private fun ChatMessageBubble(
                     }
                 }
 
-                if (!message.attachmentPath.isNullOrBlank()) {
-                    val file = File(message.attachmentPath)
-                    if (message.attachmentType == "IMAGE" && file.exists()) {
-                        AsyncImage(
-                            model = file,
-                            contentDescription = message.attachmentName ?: "Received image",
-                            contentScale = ContentScale.Crop,
+                if (!message.attachmentPath.isNullOrBlank() || thumbnailFile?.exists() == true) {
+                    val fullFile = message.attachmentPath?.let { File(it) }
+                    val isTransferring = transfer != null && transfer.status == TransferStatus.TRANSFERRING
+                    val isFailed = transfer != null && (transfer.status == TransferStatus.FAILED || transfer.status == TransferStatus.CANCELLED)
+
+                    // Show lightweight preview thumbnail immediately during transfer, full image when ready
+                    val previewModel: File? = when {
+                        isTransferring && thumbnailFile?.exists() == true -> thumbnailFile
+                        fullFile?.exists() == true -> fullFile
+                        thumbnailFile?.exists() == true -> thumbnailFile
+                        else -> null
+                    }
+
+                    if (message.attachmentType == "IMAGE" && previewModel != null) {
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(160.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onOpenAttachment(message.attachmentPath) }
-                        )
-                    } else if (file.exists()) {
+                                .height(180.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable {
+                                    if (!isTransferring && fullFile?.exists() == true) {
+                                        onOpenAttachment(fullFile.absolutePath)
+                                    }
+                                }
+                        ) {
+                            AsyncImage(
+                                model = previewModel,
+                                contentDescription = message.attachmentName ?: "Image attachment",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (isTransferring && transfer != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.48f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            progress = { (transfer.progressPercent / 100f).coerceIn(0f, 1f) },
+                                            color = CyanAccent,
+                                            trackColor = Color.White.copy(alpha = 0.25f),
+                                            strokeWidth = 3.dp,
+                                            modifier = Modifier.size(44.dp)
+                                        )
+                                        Text(
+                                            text = "${transfer.progressPercent}% • ${transfer.speedBytesPerSec / 1024L} KB/s",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                        TextButton(
+                                            onClick = { onCancelTransfer(transfer.transferId) }
+                                        ) {
+                                            Text("Cancel", color = CyanAccent)
+                                        }
+                                    }
+                                }
+                            } else if (isFailed && transfer != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(Color.Black.copy(alpha = 0.52f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    TextButton(onClick = { onRetryTransfer(transfer.transferId) }) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White)
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Retry Transfer", color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                    } else if (fullFile?.exists() == true) {
                         Surface(
-                            color = Color.Black.copy(alpha = 0.14f),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.clickable { onOpenAttachment(message.attachmentPath) }
+                            color = Color.Black.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.clickable { onOpenAttachment(fullFile.absolutePath) }
                         ) {
                             Row(
                                 modifier = Modifier.padding(10.dp),
@@ -693,15 +1037,20 @@ private fun ChatMessageBubble(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(Icons.Default.Description, contentDescription = null)
-                                Column {
+                                Column(modifier = Modifier.weight(1f, fill = false)) {
                                     Text(
                                         text = message.attachmentName ?: "Attachment",
                                         style = MaterialTheme.typography.labelLarge,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val statusHint = if (isTransferring && transfer != null) {
+                                        "${transfer.progressPercent}% sending..."
+                                    } else {
+                                        "${(message.attachmentSize / 1024).coerceAtLeast(1)} KB • Tap to open"
+                                    }
                                     Text(
-                                        text = "${(message.attachmentSize / 1024).coerceAtLeast(1)} KB • Tap to open",
+                                        text = statusHint,
                                         style = MaterialTheme.typography.labelSmall
                                     )
                                 }
@@ -710,11 +1059,13 @@ private fun ChatMessageBubble(
                     }
                 }
 
-                Text(
-                    text = message.body,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = textColor
-                )
+                if (message.attachmentType != "IMAGE" || message.body.isNotBlank()) {
+                    Text(
+                        text = message.body,
+                        style = if (message.attachmentType == "IMAGE") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
+                        color = if (message.attachmentType == "IMAGE") textColor.copy(alpha = 0.85f) else textColor
+                    )
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -723,13 +1074,13 @@ private fun ChatMessageBubble(
                     Icon(
                         Icons.Default.Lock,
                         contentDescription = null,
-                        modifier = Modifier.size(11.dp),
-                        tint = textColor.copy(alpha = 0.7f)
+                        modifier = Modifier.size(10.dp),
+                        tint = textColor.copy(alpha = 0.65f)
                     )
                     Text(
                         text = timeFormat.format(Date(message.createdAt)),
                         style = MaterialTheme.typography.labelSmall,
-                        color = textColor.copy(alpha = 0.75f)
+                        color = textColor.copy(alpha = 0.72f)
                     )
                     if (!message.reaction.isNullOrBlank()) {
                         Text(text = message.reaction, style = MaterialTheme.typography.bodySmall)
@@ -744,7 +1095,7 @@ private fun ChatMessageBubble(
                 }
 
                 if (message.status == MessageStatus.FAILED && message.isOutgoing) {
-                    TextButton(onClick = onRetry, contentPadding = PaddingValues(0.dp)) {
+                    TextButton(onClick = onRetry, contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)) {
                         Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Retry")
@@ -757,7 +1108,7 @@ private fun ChatMessageBubble(
 
 private fun statusLabel(status: MessageStatus): String = when (status) {
     MessageStatus.PENDING -> "Pending"
-    MessageStatus.QUEUED_FOR_RELAY -> "Queued for relay"
+    MessageStatus.QUEUED_FOR_RELAY -> "Queued"
     MessageStatus.SENDING -> "Sending"
     MessageStatus.FORWARDED_TO_NEXT_HOP -> "Forwarded"
     MessageStatus.DELIVERED -> "Delivered"

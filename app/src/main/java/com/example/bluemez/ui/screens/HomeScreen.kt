@@ -1,6 +1,5 @@
 package com.example.bluemez.ui.screens
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -11,28 +10,21 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.BluetoothSearching
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Radar
-import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,15 +34,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.R
 import com.example.bluemez.bluetooth.BluetoothTransportState
 import com.example.bluemez.data.BlueMezSettings
 import com.example.bluemez.data.ConversationSummaryRow
@@ -58,10 +47,12 @@ import com.example.bluemez.data.PeerConnectivityStatus
 import com.example.bluemez.data.PeerEntity
 import com.example.bluemez.mesh.DirectConnectionSession
 import com.example.bluemez.mesh.RouteEntry
+import com.example.bluemez.ui.components.CircularLedRing
+import com.example.bluemez.ui.components.LedStatusPill
+import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.CyanAccent
-import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricBlue
-import com.example.ui.theme.MidnightNavy
 import com.example.ui.theme.RelayAmber
 import com.example.ui.theme.VerifiedEmerald
 
@@ -87,162 +78,159 @@ fun HomeScreen(
 ) {
     val peerById = peers.associateBy { it.peerId }
     val reachableMultiHop = activeRoutes.count { it.hopCount >= 2 }
+    val needsPermissions = !bluetoothState.scanPermissionGranted || !bluetoothState.connectPermissionGranted
+    val needsBluetooth = !bluetoothState.isEnabled
+
+    val orbAccent = when {
+        needsPermissions || needsBluetooth -> RelayAmber
+        isMeshRunning && activeSessions.isNotEmpty() -> VerifiedEmerald
+        isMeshRunning -> CyanAccent
+        else -> ElectricBlue
+    }
+    val statusLabel = when {
+        needsPermissions -> "PERMISSIONS"
+        needsBluetooth -> "BT OFF"
+        isMeshRunning && activeSessions.isNotEmpty() -> "CONNECTED"
+        isMeshRunning -> "LISTENING"
+        else -> "IDLE"
+    }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .topSafeAreaPadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // Hero Node Card
         item {
-            Card(
+            MinimalScreenHeader(
+                title = "BlueMez",
+                subtitle = "${settings.displayName} • ${localPeerId.take(8)}",
+                trailing = {
+                    LedStatusPill(
+                        label = statusLabel,
+                        color = orbAccent,
+                        isPulsing = isMeshRunning
+                    )
+                }
+            )
+        }
+
+        // Centered Circular LED Mesh Control Orb
+        item {
+            Surface(
                 shape = MaterialTheme.shapes.extraLarge,
-                colors = CardDefaults.cardColors(containerColor = DeepNavy),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_mesh_hero),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alpha = 0.42f,
-                        modifier = Modifier
-                            .matchParentSize()
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        MidnightNavy.copy(alpha = 0.55f),
-                                        DeepNavy.copy(alpha = 0.92f)
-                                    )
-                                )
-                            )
-                    )
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(id = R.drawable.ic_bluemez_fg_src),
-                                contentDescription = "BlueMez Logo",
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "BlueMez",
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "${settings.displayName} • ID ${localPeerId.take(10)}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = CyanAccent,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    CircularLedRing(
+                        size = 156.dp,
+                        ringWidth = 3.dp,
+                        accentColor = orbAccent,
+                        secondaryAccent = ElectricBlue,
+                        isActive = isMeshRunning || activeSessions.isNotEmpty(),
+                        coreColor = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.testTag("toggle_mesh_button"),
+                        onClick = {
+                            when {
+                                needsPermissions -> onRequestPermissions()
+                                needsBluetooth -> onEnableBluetooth()
+                                isMeshRunning -> onStopMesh()
+                                else -> onStartMesh()
                             }
-                            StatusPill(
-                                label = if (isMeshRunning) "MESH ON" else "IDLE",
-                                color = if (isMeshRunning) VerifiedEmerald else RelayAmber
+                        }
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = when {
+                                    needsPermissions || needsBluetooth -> Icons.Default.Bluetooth
+                                    else -> Icons.Default.PowerSettingsNew
+                                },
+                                contentDescription = if (isMeshRunning) "Stop Mesh" else "Start Mesh",
+                                tint = orbAccent,
+                                modifier = Modifier.size(34.dp)
+                            )
+                            Text(
+                                text = when {
+                                    needsPermissions -> "Grant"
+                                    needsBluetooth -> "Enable BT"
+                                    isMeshRunning -> "Stop Node"
+                                    else -> "Start Mesh"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.padding(top = 6.dp)
                             )
                         }
+                    }
 
-                        Text(
-                            text = bluetoothState.statusMessage,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color(0xFFD6E4FF)
-                        )
+                    Text(
+                        text = bluetoothState.statusMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
 
-                        // Quick Action Controls
-                        if (!bluetoothState.scanPermissionGranted || !bluetoothState.connectPermissionGranted) {
-                            Button(
-                                onClick = onRequestPermissions,
+                    if (needsPermissions) {
+                        Button(
+                            onClick = onRequestPermissions,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("grant_bt_permissions_button")
+                        ) {
+                            Icon(Icons.Default.Bluetooth, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Grant Nearby Permissions")
+                        }
+                    } else if (needsBluetooth) {
+                        Button(
+                            onClick = onEnableBluetooth,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("enable_bt_button")
+                        ) {
+                            Icon(Icons.Default.Bluetooth, contentDescription = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Turn On Bluetooth")
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = onOpenDiscovery,
+                                shape = CircleShape,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("grant_bt_permissions_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue)
+                                    .weight(1f)
+                                    .testTag("quick_scan_button")
                             ) {
-                                Icon(Icons.Default.Bluetooth, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Grant Nearby Devices Permissions")
+                                Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Scan Nearby", maxLines = 1)
                             }
-                        } else if (!bluetoothState.isEnabled) {
-                            Button(
-                                onClick = onEnableBluetooth,
+                            FilledTonalButton(
+                                onClick = onMakeDiscoverable,
+                                shape = CircleShape,
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("enable_bt_button"),
-                                colors = ButtonDefaults.buttonColors(containerColor = ElectricBlue)
+                                    .weight(1f)
+                                    .testTag("make_discoverable_button")
                             ) {
-                                Icon(Icons.Default.Bluetooth, contentDescription = null)
-                                Spacer(Modifier.width(8.dp))
-                                Text("Enable Bluetooth")
-                            }
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Button(
-                                    onClick = if (isMeshRunning) onStopMesh else onStartMesh,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("toggle_mesh_button"),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isMeshRunning) Color(0xFF28467A) else ElectricBlue
-                                    )
-                                ) {
-                                    Icon(
-                                        if (isMeshRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                        contentDescription = null
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (isMeshRunning) "Stop Node" else "Start Mesh")
-                                }
-                                FilledTonalButton(
-                                    onClick = onOpenDiscovery,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("quick_scan_button")
-                                ) {
-                                    Icon(Icons.Default.BluetoothSearching, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Scan Nearby")
-                                }
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                FilledTonalButton(
-                                    onClick = onMakeDiscoverable,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("make_discoverable_button")
-                                ) {
-                                    Icon(Icons.Default.Visibility, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(if (bluetoothState.isDiscoverable) "Visible" else "Discoverable")
-                                }
-                                FilledTonalButton(
-                                    onClick = onOpenMesh,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("open_topology_button")
-                                ) {
-                                    Icon(Icons.Default.Hub, contentDescription = null)
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Mesh Map")
-                                }
+                                Icon(Icons.Default.Visibility, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (bluetoothState.isDiscoverable) "Visible" else "Discoverable", maxLines = 1)
                             }
                         }
                     }
@@ -250,14 +238,16 @@ fun HomeScreen(
             }
         }
 
-        // Mesh Metrics Row
+        // Compact Metrics Row (tappable to inspect topology)
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenMesh),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 MetricTile(
-                    title = "Direct Links",
+                    title = "Direct",
                     value = "${activeSessions.size}/${settings.maxConnections}",
                     accent = CyanAccent,
                     modifier = Modifier.weight(1f)
@@ -269,7 +259,7 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
-                    title = "Relay Queue",
+                    title = "Queued",
                     value = "$relayQueueCount",
                     accent = RelayAmber,
                     modifier = Modifier.weight(1f)
@@ -277,35 +267,32 @@ fun HomeScreen(
             }
         }
 
-        // Offline E2EE Guarantee Banner
+        // Concise Offline E2EE Pill
         item {
             Surface(
-                shape = MaterialTheme.shapes.medium,
+                shape = CircleShape,
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     Icon(
                         imageVector = Icons.Default.Lock,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.secondary
+                        tint = CyanAccent,
+                        modifier = Modifier.size(14.dp)
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "100% Offline • End-to-End Encrypted",
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        Text(
-                            text = "ECDH P-256 + HKDF-SHA256 + AES-256-GCM. Relay devices forward opaque encrypted packets only.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Offline Only • E2EE (ECDH P-256 + AES-256-GCM)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -313,48 +300,41 @@ fun HomeScreen(
         // Recent Conversations
         item {
             Text(
-                text = "Recent Conversations",
+                text = "Recent",
                 style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(top = 4.dp)
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
 
         if (summaries.isEmpty()) {
             item {
-                Card(
+                Surface(
                     shape = MaterialTheme.shapes.large,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
-                    modifier = Modifier.fillMaxWidth()
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenDiscovery)
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Image(
-                            painter = painterResource(id = R.drawable.img_empty_mesh),
-                            contentDescription = "No conversations yet",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(140.dp)
-                                .clip(MaterialTheme.shapes.medium)
-                        )
-                        Text(
-                            text = "No encrypted conversations yet",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Start your BlueMez node, scan for a nearby phone, or connect through a friend acting as a relay.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        FilledTonalButton(onClick = onOpenDiscovery) {
-                            Icon(Icons.Default.Radar, contentDescription = null)
-                            Spacer(Modifier.width(6.dp))
-                            Text("Discover Nearby Devices")
+                        CircularLedRing(
+                            size = 48.dp,
+                            ringWidth = 1.6.dp,
+                            accentColor = CyanAccent,
+                            isActive = false
+                        ) {
+                            Icon(Icons.Default.Radar, contentDescription = null, tint = CyanAccent, modifier = Modifier.size(20.dp))
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("No conversations yet", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Tap to discover nearby BlueMez phones.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -362,9 +342,8 @@ fun HomeScreen(
         } else {
             items(summaries.take(5), key = { it.conversationPeerId }) { row ->
                 val peer = peerById[row.conversationPeerId]
-                val name = peer?.displayTitle ?: "Peer ${row.conversationPeerId.take(6)}"
                 ConversationSummaryCard(
-                    peerName = name,
+                    peerName = peer?.displayTitle ?: "Peer ${row.conversationPeerId.take(6)}",
                     peer = peer,
                     summary = row,
                     onClick = { onOpenChat(row.conversationPeerId) }
@@ -382,23 +361,24 @@ fun MetricTile(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleLarge,
                 color = accent,
                 fontWeight = FontWeight.Bold
             )
             Text(
                 text = title,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -409,18 +389,7 @@ fun MetricTile(
 
 @Composable
 fun StatusPill(label: String, color: Color) {
-    Surface(
-        shape = CircleShape,
-        color = color.copy(alpha = 0.18f)
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = color,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            fontWeight = FontWeight.Bold
-        )
-    }
+    LedStatusPill(label = label, color = color)
 }
 
 @Composable
@@ -430,57 +399,46 @@ fun ConversationSummaryCard(
     summary: ConversationSummaryRow,
     onClick: () -> Unit
 ) {
-    val routeBadge = when (peer?.connectivityStatus) {
-        PeerConnectivityStatus.DIRECTLY_CONNECTED -> "Direct • 1 hop"
-        PeerConnectivityStatus.REACHABLE_ONE_RELAY -> "1 Relay • 2 hops"
-        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> "${peer.hopCount} hops"
-        PeerConnectivityStatus.TEMPORARILY_UNREACHABLE -> "Temporarily unreachable"
-        PeerConnectivityStatus.ROUTE_UNAVAILABLE -> "Route unavailable"
-        else -> "Offline"
+    val (ringColor, isLive) = when (peer?.connectivityStatus) {
+        PeerConnectivityStatus.DIRECTLY_CONNECTED -> VerifiedEmerald to true
+        PeerConnectivityStatus.REACHABLE_ONE_RELAY,
+        PeerConnectivityStatus.REACHABLE_MULTI_RELAY -> CyanAccent to true
+        else -> MaterialTheme.colorScheme.outline to false
     }
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(14.dp),
+            modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primaryContainer),
-                contentAlignment = Alignment.Center
+            CircularLedRing(
+                size = 46.dp,
+                ringWidth = 1.6.dp,
+                accentColor = ringColor,
+                secondaryAccent = ElectricBlue,
+                isActive = isLive,
+                showSoftGlow = isLive,
+                coreColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 Text(
                     text = peerName.take(2).uppercase(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = peerName,
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Text(
-                        text = routeBadge,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
-                }
+                Text(
+                    text = peerName,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 Text(
                     text = summary.lastBody,
                     style = MaterialTheme.typography.bodySmall,
@@ -490,10 +448,7 @@ fun ConversationSummaryCard(
                 )
             }
             if (summary.unreadCount > 0) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary
-                ) {
+                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primary) {
                     Text(
                         text = summary.unreadCount.toString(),
                         style = MaterialTheme.typography.labelSmall,

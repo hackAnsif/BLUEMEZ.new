@@ -24,7 +24,7 @@ enum class LanguagePreference(val label: String) {
 
 data class BlueMezSettings(
     val displayName: String = Build.MODEL.ifBlank { "BlueMez Node" },
-    val themePreference: ThemePreference = ThemePreference.SYSTEM,
+    val themePreference: ThemePreference = ThemePreference.DARK,
     val languagePreference: LanguagePreference = LanguagePreference.SYSTEM,
     val relayEnabled: Boolean = true,
     val maxHopCount: Int = 5,
@@ -62,7 +62,7 @@ class SettingsRepository(private val context: Context) {
         BlueMezSettings(
             displayName = prefs[Keys.DISPLAY_NAME] ?: Build.MODEL.ifBlank { "BlueMez Node" },
             themePreference = prefs[Keys.THEME]?.let { runCatching { ThemePreference.valueOf(it) }.getOrNull() }
-                ?: ThemePreference.SYSTEM,
+                ?: ThemePreference.DARK,
             languagePreference = prefs[Keys.LANGUAGE]?.let { runCatching { LanguagePreference.valueOf(it) }.getOrNull() }
                 ?: LanguagePreference.SYSTEM,
             relayEnabled = prefs[Keys.RELAY_ENABLED] ?: true,

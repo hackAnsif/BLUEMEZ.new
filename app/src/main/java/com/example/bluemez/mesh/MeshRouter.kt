@@ -989,7 +989,10 @@ class MeshRouter(
         if (nextSession != null && nextSession.peerId != neighborPeerId && nextSession.link.isOpen) {
             val sent = nextSession.link.sendPacket(forwarded)
             if (sent) {
-                enqueueRelayPacket(forwarded, logicalId, encoded, RelayItemStatus.FORWARDED_AWAITING_ACK)
+                // Skip persisting large streaming file chunks on relay nodes once forwarded live
+                if (packet.type != PacketType.FILE_CHUNK) {
+                    enqueueRelayPacket(forwarded, logicalId, encoded, RelayItemStatus.FORWARDED_AWAITING_ACK)
+                }
                 return
             }
         }

@@ -1,5 +1,7 @@
 package com.example.bluemez.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,10 +10,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -38,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import com.example.bluemez.bluetooth.BluetoothTransportState
 import com.example.bluemez.data.BlueMezSettings
 import com.example.bluemez.data.LanguagePreference
+import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.ThemePreference
 import kotlin.math.roundToInt
 
@@ -68,34 +76,42 @@ fun SettingsScreen(
 ) {
     var nameDraft by remember(settings.displayName) { mutableStateOf(settings.displayName) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var expandMesh by remember { mutableStateOf(false) }
+    var expandMedia by remember { mutableStateOf(false) }
+    var expandPrivacy by remember { mutableStateOf(false) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .topSafeAreaPadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text(text = "Settings", style = MaterialTheme.typography.headlineMedium)
+            MinimalScreenHeader(
+                title = "Settings",
+                subtitle = "Node ID ${localPeerId.take(10)}"
+            )
         }
 
-        // Identity & Profile
+        // Identity & Appearance (Primary visible card)
         item {
-            SettingsCard("Identity & Appearance") {
+            SettingsCard("Profile & Theme") {
                 OutlinedTextField(
                     value = nameDraft,
                     onValueChange = { nameDraft = it },
-                    label = { Text("BlueMez Display Name") },
+                    label = { Text("Display Name") },
                     singleLine = true,
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
                 Button(
                     onClick = { onUpdateDisplayName(nameDraft) },
+                    shape = CircleShape,
                     modifier = Modifier.testTag("save_display_name_btn")
                 ) {
                     Text("Save Name")
                 }
-                Text("Peer ID: $localPeerId", style = MaterialTheme.typography.labelSmall)
-                Text("Fingerprint: $localFingerprint", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Text("Theme", style = MaterialTheme.typography.titleSmall)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -121,30 +137,35 @@ fun SettingsScreen(
             }
         }
 
-        // Bluetooth & Mesh Relay Limits
+        // Mesh & Relay (Collapsible to reduce visual clutter)
         item {
-            SettingsCard("Mesh & Relay Engineering") {
+            ExpandableSettingsCard(
+                title = "Mesh & Relay",
+                summary = "${if (settings.relayEnabled) "Relay ON" else "Relay OFF"} • Max ${settings.maxHopCount} hops • ${settings.maxConnections} links",
+                expanded = expandMesh,
+                onToggle = { expandMesh = !expandMesh }
+            ) {
                 ToggleRow(
                     title = "Enable Encrypted Relay",
                     subtitle = "Forward opaque packets for out-of-range peers.",
                     checked = settings.relayEnabled,
                     onCheckedChange = onUpdateRelayEnabled
                 )
-                Text("Maximum Hop Count: ${settings.maxHopCount}", style = MaterialTheme.typography.titleSmall)
+                Text("Max Hops: ${settings.maxHopCount}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = settings.maxHopCount.toFloat(),
                     onValueChange = { onUpdateMaxHops(it.roundToInt()) },
                     valueRange = 1f..8f,
                     steps = 6
                 )
-                Text("Max Simultaneous Connections: ${settings.maxConnections}", style = MaterialTheme.typography.titleSmall)
+                Text("Max Connections: ${settings.maxConnections}", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = settings.maxConnections.toFloat(),
                     onValueChange = { onUpdateMaxConnections(it.roundToInt()) },
                     valueRange = 1f..7f,
                     steps = 5
                 )
-                Text("Relay Storage Limit: ${settings.relayStorageLimitMb} MB", style = MaterialTheme.typography.titleSmall)
+                Text("Relay Storage: ${settings.relayStorageLimitMb} MB", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = settings.relayStorageLimitMb.toFloat(),
                     onValueChange = { onUpdateRelayStorageLimitMb(it.roundToInt()) },
@@ -152,21 +173,22 @@ fun SettingsScreen(
                     steps = 18
                 )
                 ToggleRow(
-                    title = "Auto-Reconnect Saved Friends",
-                    subtitle = "Bounded background retry when mesh node is active.",
+                    title = "Auto-Reconnect Friends",
+                    subtitle = "Retry saved friends while mesh node is active.",
                     checked = settings.autoReconnect,
                     onCheckedChange = onUpdateAutoReconnect
                 )
             }
         }
 
-        // Media Limits
+        // Media & Transfer Limits (Collapsible)
         item {
-            SettingsCard("Media & File Size Limits") {
-                Text(
-                    text = "Images: ${settings.maxImageSizeMb} MB • Videos: ${settings.maxVideoSizeMb} MB • Docs: ${settings.maxDocumentSizeMb} MB",
-                    style = MaterialTheme.typography.bodySmall
-                )
+            ExpandableSettingsCard(
+                title = "Media Limits",
+                summary = "Images ${settings.maxImageSizeMb} MB • Videos ${settings.maxVideoSizeMb} MB",
+                expanded = expandMedia,
+                onToggle = { expandMedia = !expandMedia }
+            ) {
                 Text("Max Image Size: ${settings.maxImageSizeMb} MB", style = MaterialTheme.typography.labelLarge)
                 Slider(
                     value = settings.maxImageSizeMb.toFloat(),
@@ -181,66 +203,76 @@ fun SettingsScreen(
                     valueRange = 10f..250f,
                     steps = 23
                 )
+                Text(
+                    text = "Photos are automatically resized (max 1600px) and compressed before Bluetooth sending.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
 
-        // Privacy, Permissions & Notifications
+        // Privacy & Permissions (Collapsible)
         item {
-            SettingsCard("Privacy, Trust & Permissions") {
+            ExpandableSettingsCard(
+                title = "Privacy & Permissions",
+                summary = "$trustedPeerCount trusted • BT ${if (bluetoothState.scanPermissionGranted && bluetoothState.connectPermissionGranted) "OK" else "Needs access"}",
+                expanded = expandPrivacy,
+                onToggle = { expandPrivacy = !expandPrivacy }
+            ) {
                 ToggleRow(
-                    title = "Require Unknown Peer Approval",
-                    subtitle = "Prompt to verify SAS fingerprint before trusting new peers.",
+                    title = "Require Peer Approval",
+                    subtitle = "Verify SAS code before trusting new peers.",
                     checked = settings.requirePeerApproval,
                     onCheckedChange = onUpdateRequireApproval
                 )
                 ToggleRow(
-                    title = "Send Read Receipts",
-                    subtitle = "Let friends know when you open their messages.",
+                    title = "Read Receipts",
+                    subtitle = "Notify peers when messages are read.",
                     checked = settings.readReceiptsEnabled,
                     onCheckedChange = onUpdateReadReceipts
                 )
                 ToggleRow(
                     title = "Message Notifications",
-                    subtitle = "Show alerts for incoming decrypted messages.",
+                    subtitle = "Show alerts for incoming messages.",
                     checked = settings.notificationsEnabled,
                     onCheckedChange = onUpdateNotifications
                 )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Scan: ${if (bluetoothState.scanPermissionGranted) "OK" else "Denied"} • Connect: ${if (bluetoothState.connectPermissionGranted) "OK" else "Denied"} • Trusted Peers: $trustedPeerCount",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    OutlinedButton(onClick = onRequestPermissions) {
-                        Text("Permissions")
-                    }
+                Text(
+                    text = "Fingerprint: $localFingerprint",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedButton(onClick = onRequestPermissions, shape = CircleShape) {
+                    Text("Check Permissions")
                 }
             }
         }
 
         // Storage & Wipe
         item {
-            SettingsCard("Storage & Data Management") {
+            SettingsCard("Storage") {
                 Text(
-                    text = "Relay Queue: ${(relayStorageUsedBytes / 1024).coerceAtLeast(0)} KB • Received Media: ${(mediaStorageUsedBytes / 1024).coerceAtLeast(0)} KB",
-                    style = MaterialTheme.typography.bodySmall
+                    text = "Relay: ${(relayStorageUsedBytes / 1024).coerceAtLeast(0)} KB • Media: ${(mediaStorageUsedBytes / 1024).coerceAtLeast(0)} KB",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedButton(onClick = onClearRelayQueue, modifier = Modifier.weight(1f)) {
-                        Text("Clear Relay Queue")
+                    OutlinedButton(
+                        onClick = onClearRelayQueue,
+                        shape = CircleShape,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Clear Queue")
                     }
                     Button(
                         onClick = { showDeleteConfirm = true },
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("delete_all_data_btn")
                     ) {
-                        Icon(Icons.Default.DeleteForever, contentDescription = null)
+                        Icon(Icons.Default.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("Wipe Data")
                     }
@@ -248,18 +280,33 @@ fun SettingsScreen(
             }
         }
 
-        // App Information
+        // Compact About
         item {
-            SettingsCard("About BlueMez") {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                    Text("BlueMez Offline Mesh Protocol v1", style = MaterialTheme.typography.titleSmall)
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.secondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text("BlueMez Offline Mesh v1", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            text = "ECDH P-256 • HKDF-SHA256 • AES-256-GCM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
-                Text(
-                    text = "Zero internet, zero servers, zero trackers. Uses Bluetooth Classic RFCOMM sockets with ECDH P-256 + HKDF-SHA256 + AES-256-GCM end-to-end encryption.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
@@ -267,14 +314,14 @@ fun SettingsScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            title = { Text("Delete All BlueMez Data?") },
-            text = { Text("This permanently deletes all local chats, friends, files, and queued relay packets on this device.") },
+            title = { Text("Delete All Data?") },
+            text = { Text("This permanently deletes all local chats, peers, files, and queued relay packets.") },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
                     onDeleteAllData()
                 }) {
-                    Text("Delete Everything", color = MaterialTheme.colorScheme.error)
+                    Text("Delete", color = MaterialTheme.colorScheme.error)
                 }
             },
             dismissButton = {
@@ -290,7 +337,7 @@ private fun SettingsCard(
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.large,
         color = MaterialTheme.colorScheme.surfaceContainer,
         modifier = Modifier.fillMaxWidth()
     ) {
@@ -300,6 +347,54 @@ private fun SettingsCard(
         ) {
             Text(text = title, style = MaterialTheme.typography.titleMedium)
             content()
+        }
+    }
+}
+
+@Composable
+private fun ExpandableSettingsCard(
+    title: String,
+    summary: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    content: @Composable () -> Unit
+) {
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggle)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(text = title, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        text = summary,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.secondary
+                )
+            }
+            AnimatedVisibility(visible = expanded) {
+                Column(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    content()
+                }
+            }
         }
     }
 }

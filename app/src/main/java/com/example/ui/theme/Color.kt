@@ -2,23 +2,23 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// BlueMez Brand Palette: Deep Navy, Midnight Blue, Electric Blue, Cyan Accents
-val MidnightNavy = Color(0xFF061022)
-val DeepNavy = Color(0xFF0B1933)
-val NavySurface = Color(0xFF102244)
-val NavySurfaceElevated = Color(0xFF172E59)
-val NavyOutline = Color(0xFF28467A)
+// BlueMez Brand Palette: Obsidian Midnight, Electric Blue, Restrained Cyan LED Accents
+val MidnightNavy = Color(0xFF040A16)
+val DeepNavy = Color(0xFF081122)
+val NavySurface = Color(0xFF0E1A30)
+val NavySurfaceElevated = Color(0xFF152542)
+val NavyOutline = Color(0xFF233A63)
 
 val ElectricBlue = Color(0xFF2979FF)
-val ElectricBlueBright = Color(0xFF5393FF)
-val ElectricBlueContainer = Color(0xFF103470)
+val ElectricBlueBright = Color(0xFF4D94FF)
+val ElectricBlueContainer = Color(0xFF0F2D63)
 
 val CyanAccent = Color(0xFF00E5FF)
-val CyanSoft = Color(0xFF70F3FF)
-val CyanContainer = Color(0xFF064152)
+val CyanSoft = Color(0xFF7CF4FF)
+val CyanContainer = Color(0xFF053B4C)
 
 val VerifiedEmerald = Color(0xFF00E676)
-val RelayAmber = Color(0xFFFFB300)
+val RelayAmber = Color(0xFFFFB74D)
 val AlertCoral = Color(0xFFFF5252)
 
 // Light Mode Surfaces

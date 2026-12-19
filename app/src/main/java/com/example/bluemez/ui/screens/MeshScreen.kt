@@ -1,5 +1,11 @@
 package com.example.bluemez.ui.screens
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -14,18 +20,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -42,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextMeasurer
@@ -51,15 +61,16 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.bluemez.data.BlueMezSettings
-import com.example.bluemez.data.PeerConnectivityStatus
 import com.example.bluemez.data.PeerEntity
 import com.example.bluemez.data.RelayQueueEntity
 import com.example.bluemez.mesh.DirectConnectionSession
 import com.example.bluemez.mesh.RouteEntry
+import com.example.bluemez.ui.components.LedStatusPill
+import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricBlueBright
-import com.example.ui.theme.RelayAmber
 import com.example.ui.theme.VerifiedEmerald
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -93,8 +104,8 @@ fun MeshScreen(
     onOpenPeerProfile: (String) -> Unit,
     onDisconnectPeer: (String) -> Unit
 ) {
-    val peerById = peers.associateBy { it.peerId }
-    val routeByDest = activeRoutes.associateBy { it.destinationPeerId }
+    val peerById = remember(peers) { peers.associateBy { it.peerId } }
+    val routeByDest = remember(activeRoutes) { activeRoutes.associateBy { it.destinationPeerId } }
     var selectedNode by remember { mutableStateOf<TopologyNodeUi?>(null) }
 
     val reachablePeers = remember(activeSessions, activeRoutes, peers) {
@@ -116,41 +127,38 @@ fun MeshScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .topSafeAreaPadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(text = "Mesh Topology", style = MaterialTheme.typography.headlineMedium)
-                    Text(
-                        text = if (activeSessions.isEmpty()) "No active Bluetooth links"
-                        else "${activeSessions.size} direct • ${reachablePeers.count { it.hopCount >= 2 }} multi-hop",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.secondary
-                    )
+            MinimalScreenHeader(
+                title = "Mesh",
+                subtitle = if (activeSessions.isEmpty()) "No active Bluetooth links"
+                else "${activeSessions.size} direct • ${reachablePeers.count { it.hopCount >= 2 }} multi-hop",
+                trailing = {
+                    IconButton(
+                        onClick = onRefreshTopology,
+                        modifier = Modifier.testTag("mesh_refresh_button")
+                    ) {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Refresh topology",
+                            tint = CyanAccent
+                        )
+                    }
                 }
-                FilledTonalButton(
-                    onClick = onRefreshTopology,
-                    modifier = Modifier.testTag("mesh_refresh_button")
-                ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Refresh")
-                }
-            }
+            )
         }
 
-        // Interactive Node Graph Canvas
+        // Circular LED Radar Topology Canvas
         item {
             MeshTopologyCanvas(
                 localName = settings.displayName,
                 localPeerId = localPeerId,
+                isMeshRunning = isMeshRunning,
                 nodes = reachablePeers,
                 onNodeClick = { selectedNode = it }
             )
@@ -159,33 +167,36 @@ fun MeshScreen(
         // Mesh Controls Card
         item {
             Surface(
-                shape = MaterialTheme.shapes.medium,
+                shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(16.dp),
+                    modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = if (isMeshRunning) onStopMesh else onStartMesh,
+                            shape = CircleShape,
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("mesh_start_stop_button")
                         ) {
                             Icon(
                                 if (isMeshRunning) Icons.Default.Stop else Icons.Default.PlayArrow,
-                                contentDescription = null
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(if (isMeshRunning) "Stop Mesh" else "Start Mesh")
                         }
                         FilledTonalButton(
                             onClick = onOpenDiscovery,
+                            shape = CircleShape,
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Default.BluetoothSearching, contentDescription = null)
+                            Icon(Icons.Default.Radar, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
                             Text("Discover")
                         }
@@ -196,10 +207,10 @@ fun MeshScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Act as Encrypted Relay Node", style = MaterialTheme.typography.titleSmall)
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text("Relay Node", style = MaterialTheme.typography.titleSmall)
                             Text(
-                                text = "Forwards opaque encrypted packets for out-of-range peers (max ${settings.maxHopCount} hops).",
+                                text = "Forwards encrypted packets (max ${settings.maxHopCount} hops)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -217,7 +228,7 @@ fun MeshScreen(
         // Active Routes List
         item {
             Text(
-                text = "Active Mesh Routes (${reachablePeers.size})",
+                text = "Routes (${reachablePeers.size})",
                 style = MaterialTheme.typography.titleMedium
             )
         }
@@ -225,7 +236,7 @@ fun MeshScreen(
         if (reachablePeers.isEmpty()) {
             item {
                 Text(
-                    text = "No active routes yet. Connect two or more BlueMez phones (A ↔ B ↔ C) to see multi-hop paths appear here.",
+                    text = "Connect nearby BlueMez phones (A ↔ B ↔ C) to see live direct and multi-hop paths.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -233,68 +244,54 @@ fun MeshScreen(
         } else {
             items(reachablePeers, key = { it.peerId }) { node ->
                 val pathNames = node.route?.routePath?.joinToString(" → ") { pid ->
-                    if (pid == localPeerId) "My Device" else peerById[pid]?.displayTitle ?: pid.take(6)
-                } ?: "My Device → ${node.label}"
-                val hopText = when (node.hopCount) {
-                    1 -> "Directly connected • 1 hop"
-                    2 -> "Reachable through ${peerById[node.route?.nextHopPeerId]?.displayTitle ?: "1 relay"} • 2 hops"
-                    else -> "Reachable via ${node.hopCount - 1} relays • ${node.hopCount} hops"
-                }
+                    if (pid == localPeerId) "You" else peerById[pid]?.displayTitle ?: pid.take(6)
+                } ?: "You → ${node.label}"
 
                 Surface(
-                    shape = MaterialTheme.shapes.medium,
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { selectedNode = node }
                 ) {
-                    Column(
+                    Row(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(node.label, style = MaterialTheme.typography.titleSmall)
-                            StatusPill(
-                                label = "${node.hopCount} HOP${if (node.hopCount > 1) "S" else ""}",
-                                color = if (node.hopCount == 1) VerifiedEmerald else CyanAccent
+                            Text(
+                                text = pathNames,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Text(
-                            text = hopText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Text(
-                            text = pathNames,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        LedStatusPill(
+                            label = "${node.hopCount} HOP${if (node.hopCount > 1) "S" else ""}",
+                            color = if (node.hopCount == 1) VerifiedEmerald else CyanAccent
                         )
                     }
                 }
             }
         }
 
-        // Store-and-Forward Relay Queue Summary
+        // Compact Relay Queue Summary
         item {
             Surface(
-                shape = MaterialTheme.shapes.medium,
+                shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(
+                Row(
                     modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
+                    Text("Relay Queue", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        text = "Store-and-Forward Relay Queue (${relayQueue.size} items)",
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                    Text(
-                        text = "Opaque encrypted packets buffered: ${(relayStorageUsedBytes / 1024).coerceAtLeast(0)} KB / ${settings.relayStorageLimitMb} MB limit. Plaintext is never stored on relay nodes.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = "${relayQueue.size} items • ${(relayStorageUsedBytes / 1024).coerceAtLeast(0)} KB / ${settings.relayStorageLimitMb} MB",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -314,14 +311,9 @@ fun MeshScreen(
             title = { Text(n.label) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Peer ID: ${n.peerId.take(16)}...", style = MaterialTheme.typography.labelSmall)
-                    Text("Trust Status: ${peer?.trustStatus?.name ?: "UNVERIFIED"}", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        text = if (n.hopCount == 1) "Connectivity: Directly connected" else "Connectivity: Indirect (${n.hopCount} hops)",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    Text("Route Path: $pathFormatted", style = MaterialTheme.typography.bodySmall)
-                    Text("Relay Enabled: ${if (peer?.relayEnabled != false) "Yes" else "No"}", style = MaterialTheme.typography.bodySmall)
+                    Text("ID: ${n.peerId.take(16)}...", style = MaterialTheme.typography.labelSmall)
+                    Text("Trust: ${peer?.trustStatus?.name ?: "UNVERIFIED"}", style = MaterialTheme.typography.bodySmall)
+                    Text("Route: $pathFormatted", style = MaterialTheme.typography.bodySmall)
                 }
             },
             confirmButton = {
@@ -358,17 +350,32 @@ fun MeshScreen(
 private fun MeshTopologyCanvas(
     localName: String,
     localPeerId: String,
+    isMeshRunning: Boolean,
     nodes: List<TopologyNodeUi>,
     onNodeClick: (TopologyNodeUi) -> Unit
 ) {
     val textMeasurer: TextMeasurer = rememberTextMeasurer()
     var positionedNodes by remember { mutableStateOf<List<Pair<TopologyNodeUi, Offset>>>(emptyList()) }
 
+    val pulsePhase: Float = if (isMeshRunning || nodes.isNotEmpty()) {
+        val transition = rememberInfiniteTransition(label = "mesh_radar")
+        val anim by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "radar_wave"
+        )
+        anim
+    } else 0f
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(250.dp)
-            .clip(MaterialTheme.shapes.large)
+            .height(260.dp)
+            .clip(MaterialTheme.shapes.extraLarge)
             .background(DeepNavy)
             .pointerInput(positionedNodes) {
                 detectTapGestures { tapOffset ->
@@ -381,15 +388,37 @@ private fun MeshTopologyCanvas(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val center = Offset(size.width / 2f, size.height / 2f)
+            val r1Radius = size.minDimension * 0.27f
+            val r2Radius = size.minDimension * 0.43f
+
+            // Subtle concentric LED rings
+            drawCircle(
+                color = CyanAccent.copy(alpha = 0.14f),
+                radius = r1Radius,
+                center = center,
+                style = Stroke(width = 2f)
+            )
+            drawCircle(
+                color = ElectricBlueBright.copy(alpha = 0.12f),
+                radius = r2Radius,
+                center = center,
+                style = Stroke(width = 2f)
+            )
+            if (isMeshRunning || nodes.isNotEmpty()) {
+                drawCircle(
+                    color = CyanAccent.copy(alpha = (1f - pulsePhase) * 0.28f),
+                    radius = r2Radius * pulsePhase,
+                    center = center,
+                    style = Stroke(width = 2.5f)
+                )
+            }
+
             val localNode = TopologyNodeUi(localPeerId, localName, 0, true, null, null)
             val computed = mutableListOf<Pair<TopologyNodeUi, Offset>>()
             computed.add(localNode to center)
 
             val ring1 = nodes.filter { it.hopCount == 1 }
             val ring2 = nodes.filter { it.hopCount >= 2 }
-
-            val r1Radius = size.minDimension * 0.28f
-            val r2Radius = size.minDimension * 0.43f
 
             val nodeOffsets = mutableMapOf<String, Offset>()
             nodeOffsets[localPeerId] = center
@@ -407,7 +436,7 @@ private fun MeshTopologyCanvas(
                     color = VerifiedEmerald.copy(alpha = 0.85f),
                     start = center,
                     end = pos,
-                    strokeWidth = 5f
+                    strokeWidth = 4f
                 )
             }
 
@@ -425,32 +454,31 @@ private fun MeshTopologyCanvas(
                     color = CyanAccent.copy(alpha = 0.8f),
                     start = viaPos,
                     end = pos,
-                    strokeWidth = 4f,
+                    strokeWidth = 3.5f,
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                 )
             }
 
             positionedNodes = computed
 
-            // Draw nodes & labels
             computed.forEach { (node, pos) ->
                 val nodeColor = when {
                     node.isLocal -> ElectricBlueBright
                     node.hopCount == 1 -> VerifiedEmerald
                     else -> CyanAccent
                 }
-                drawCircle(color = nodeColor.copy(alpha = 0.22f), radius = 34f, center = pos)
-                drawCircle(color = nodeColor, radius = 19f, center = pos)
+                drawCircle(color = nodeColor.copy(alpha = 0.22f), radius = 32f, center = pos)
+                drawCircle(color = nodeColor, radius = 16f, center = pos)
 
                 val labelLayout = textMeasurer.measure(
-                    text = if (node.isLocal) "My Device" else "${node.label.take(10)} (${node.hopCount}h)",
+                    text = if (node.isLocal) "You" else "${node.label.take(10)} (${node.hopCount}h)",
                     style = TextStyle(color = Color.White, fontSize = 11.sp)
                 )
                 drawText(
                     textLayoutResult = labelLayout,
                     topLeft = Offset(
                         x = (pos.x - labelLayout.size.width / 2f).coerceIn(8f, size.width - labelLayout.size.width - 8f),
-                        y = (pos.y + 24f).coerceAtMost(size.height - labelLayout.size.height - 4f)
+                        y = (pos.y + 22f).coerceAtMost(size.height - labelLayout.size.height - 4f)
                     )
                 )
             }

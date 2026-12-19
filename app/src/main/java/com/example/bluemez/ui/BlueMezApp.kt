@@ -9,9 +9,19 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.Home
@@ -48,6 +58,8 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import androidx.core.view.WindowCompat
+import androidx.compose.ui.platform.LocalView
 import com.example.bluemez.data.TrustStatus
 import com.example.bluemez.ui.screens.ChatScreen
 import com.example.bluemez.ui.screens.ChatsScreen
@@ -59,6 +71,7 @@ import com.example.bluemez.ui.screens.PeerProfileScreen
 import com.example.bluemez.ui.screens.SettingsScreen
 import com.example.bluemez.ui.screens.TransfersScreen
 import com.example.ui.theme.BlueMezTheme
+import com.example.ui.theme.ThemePreference
 
 object BlueMezRoutes {
     const val HOME = "home"
@@ -132,6 +145,19 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
         }
     }
 
+    val useDarkIcons = when (settings.themePreference) {
+        ThemePreference.LIGHT -> true
+        ThemePreference.DARK -> false
+        ThemePreference.SYSTEM -> !isSystemInDarkTheme()
+    }
+    val view = LocalView.current
+    LaunchedEffect(useDarkIcons) {
+        val window = (view.context as? Activity)?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = useDarkIcons
+        controller.isAppearanceLightNavigationBars = useDarkIcons
+    }
+
     BlueMezTheme(themePreference = settings.themePreference) {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
@@ -142,11 +168,22 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
             val useNavRail = maxWidth >= 600.dp
 
             Scaffold(
+                containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                snackbarHost = { SnackbarHost(snackbarHostState) },
+                snackbarHost = {
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .imePadding()
+                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
+                    )
+                },
                 bottomBar = {
                     if (showPrimaryNav && !useNavRail) {
-                        NavigationBar {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            tonalElevation = 0.dp
+                        ) {
                             topTabs.forEach { tab ->
                                 NavigationBarItem(
                                     selected = currentRoute == tab.route,
@@ -172,9 +209,18 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(innerPadding)
+                        .consumeWindowInsets(innerPadding)
                 ) {
                     if (showPrimaryNav && useNavRail) {
-                        NavigationRail {
+                        NavigationRail(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.windowInsetsPadding(
+                                WindowInsets.statusBars
+                                    .union(WindowInsets.navigationBars)
+                                    .union(WindowInsets.displayCutout)
+                                    .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+                            )
+                        ) {
                             topTabs.forEach { tab ->
                                 NavigationRailItem(
                                     selected = currentRoute == tab.route,
@@ -313,10 +359,13 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                 val peerId = entry.arguments?.getString("peerId").orEmpty()
                                 val peer by viewModel.observePeer(peerId).collectAsStateWithLifecycle(initialValue = null)
                                 val messages by viewModel.observeMessages(peerId).collectAsStateWithLifecycle(initialValue = emptyList())
+                                val transfersById = remember(transfers) { transfers.associateBy { it.transferId } }
                                 ChatScreen(
                                     peer = peer,
                                     peerId = peerId,
                                     messages = messages,
+                                    transfersById = transfersById,
+                                    thumbnailFor = { transferId -> viewModel.thumbnailFileFor(transferId) },
                                     onBack = { navController.popBackStack() },
                                     onOpenProfile = { navController.navigate(BlueMezRoutes.peerProfileRoute(peerId)) },
                                     onMarkRead = { viewModel.markConversationRead(peerId) },
@@ -327,7 +376,9 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                     onDeleteMessage = { viewModel.deleteMessage(it) },
                                     onDeleteConversation = { viewModel.deleteConversation(peerId) },
                                     onReactMessage = { msgId, emoji -> viewModel.reactToMessage(peerId, msgId, emoji) },
-                                    onSendMediaUri = { uri -> viewModel.sendFileUri(peerId, uri) }
+                                    onSendMediaUri = { uri -> viewModel.sendFileUri(peerId, uri) },
+                                    onCancelTransfer = { viewModel.cancelTransfer(it) },
+                                    onRetryTransfer = { viewModel.retryTransfer(it) }
                                 )
                             }
 
