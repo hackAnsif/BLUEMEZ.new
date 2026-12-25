@@ -41,13 +41,36 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android SDK packages and accept licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" || \
+            "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
 
       - name: Set up Gradle & restore cache
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure debug keystore exists for CI build validation
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
 
       - name: Run unit and Robolectric integration tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
@@ -82,7 +105,17 @@ jobs:
           java-version: "21"
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: "platform-tools"
+
+      - name: Install Android SDK packages and accept licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER=$(command -v sdkmanager || find "$SDK_ROOT/cmdline-tools" -name sdkmanager | sort -V | tail -n1)
+          yes | "$SDKMANAGER" --licenses >/dev/null || true
+          "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36.1" || \
+            "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36"
 
       - name: Ensure Gradle wrapper is executable
         run: chmod +x gradlew
@@ -164,7 +197,7 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           KS_FILE="${RUNNER_TEMP}/bluemez-release.keystore"
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KS_FILE"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$KS_FILE"
           if [ "$ANDROID_KEY_ALIAS" != "upload" ]; then
             keytool -changealias \
               -keystore "$KS_FILE" \
