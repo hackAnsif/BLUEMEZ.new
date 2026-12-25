@@ -73,10 +73,22 @@ jobs:
           fi
 
       - name: Run unit and Robolectric integration tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew :app:testDebugUnitTest --no-configuration-cache --stacktrace && exit 0
+            echo "Attempt $attempt failed (possible transient Maven 429/network error). Retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Validate debug APK compilation
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew :app:assembleDebug --no-configuration-cache --stacktrace && exit 0
+            echo "Attempt $attempt failed (possible transient Maven 429/network error). Retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Upload test reports
         if: always()
@@ -213,10 +225,16 @@ jobs:
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          ./gradlew assembleRelease \
-            -PappVersionCode=${{ steps.version.outputs.version_code }} \
-            -PappVersionName=${{ steps.version.outputs.version_name }} \
-            --stacktrace
+          for attempt in 1 2 3; do
+            ./gradlew assembleRelease \
+              -PappVersionCode=${{ steps.version.outputs.version_code }} \
+              -PappVersionName=${{ steps.version.outputs.version_name }} \
+              --no-configuration-cache \
+              --stacktrace && exit 0
+            echo "Attempt $attempt failed (possible transient Maven 429/network error). Retrying in 15s..."
+            sleep 15
+          done
+          exit 1
 
       - name: Locate, verify signature, and compute SHA-256 checksum
         id: apk
