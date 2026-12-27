@@ -70,8 +70,11 @@ data class ConversationSummaryRow(
 
 @Dao
 interface MessageDao {
-    @Query("SELECT * FROM messages WHERE conversationPeerId = :peerId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM messages WHERE conversationPeerId = :peerId ORDER BY createdAt ASC, rowid ASC")
     fun observeMessagesForPeer(peerId: String): Flow<List<MessageEntity>>
+
+    @Query("SELECT MAX(createdAt) FROM messages WHERE conversationPeerId = :peerId")
+    suspend fun getLatestTimestampForConversation(peerId: String): Long?
 
     @Query(
         """
@@ -83,11 +86,16 @@ interface MessageDao {
                (SELECT COUNT(*) FROM messages u WHERE u.conversationPeerId = m.conversationPeerId AND u.isOutgoing = 0 AND u.isReadLocally = 0) AS unreadCount
         FROM messages m
         INNER JOIN (
-            SELECT conversationPeerId, MAX(createdAt) AS maxTs
-            FROM messages
-            GROUP BY conversationPeerId
-        ) latest ON m.conversationPeerId = latest.conversationPeerId AND m.createdAt = latest.maxTs
-        ORDER BY m.createdAt DESC
+            SELECT m2.conversationPeerId, MAX(m2.rowid) AS maxRowId
+            FROM messages m2
+            INNER JOIN (
+                SELECT conversationPeerId, MAX(createdAt) AS maxTs
+                FROM messages
+                GROUP BY conversationPeerId
+            ) latestTs ON m2.conversationPeerId = latestTs.conversationPeerId AND m2.createdAt = latestTs.maxTs
+            GROUP BY m2.conversationPeerId
+        ) latest ON m.rowid = latest.maxRowId
+        ORDER BY m.createdAt DESC, m.rowid DESC
         """
     )
     fun observeConversationSummaries(): Flow<List<ConversationSummaryRow>>
@@ -95,10 +103,10 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE messageId = :messageId LIMIT 1")
     suspend fun getMessage(messageId: String): MessageEntity?
 
-    @Query("SELECT * FROM messages WHERE conversationPeerId = :peerId AND (status = 'PENDING' OR status = 'QUEUED_FOR_RELAY' OR status = 'FAILED') ORDER BY createdAt ASC")
+    @Query("SELECT * FROM messages WHERE conversationPeerId = :peerId AND (status = 'PENDING' OR status = 'QUEUED_FOR_RELAY' OR status = 'FAILED') ORDER BY createdAt ASC, rowid ASC")
     suspend fun getPendingOutgoingForPeer(peerId: String): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE status = 'PENDING' OR status = 'QUEUED_FOR_RELAY' ORDER BY createdAt ASC")
+    @Query("SELECT * FROM messages WHERE status = 'PENDING' OR status = 'QUEUED_FOR_RELAY' ORDER BY createdAt ASC, rowid ASC")
     suspend fun getAllQueuedOutgoing(): List<MessageEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -154,6 +162,9 @@ interface RelayQueueDao {
 
     @Query("UPDATE relay_queue SET status = :status, retryCount = :retryCount, nextRetryAt = :nextRetryAt WHERE packetId = :packetId")
     suspend fun updateRelayAttempt(packetId: String, status: RelayItemStatus, retryCount: Int, nextRetryAt: Long)
+
+    @Query("UPDATE relay_queue SET status = 'QUEUED', nextRetryAt = :now WHERE recipientId = :recipientId AND status = 'FORWARDED_AWAITING_ACK' AND expiresAt > :now")
+    suspend fun requeueAwaitingAckForRecipient(recipientId: String, now: Long): Int
 
     @Query("UPDATE relay_queue SET status = 'DELIVERED' WHERE messageId = :messageId OR packetId = :packetId")
     suspend fun markDelivered(packetId: String, messageId: String)

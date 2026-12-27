@@ -70,6 +70,8 @@ sealed interface MeshEvent {
     data class MessageReceived(val message: MessageEntity, val senderName: String) : MeshEvent
     data class PeerApprovalNeeded(val approval: PendingPeerApproval) : MeshEvent
     data class TransferPacketArrived(val packet: MeshPacket) : MeshEvent
+    data class RelayRecoveryNeeded(val affectedPeerIds: List<String>, val failedNeighborId: String) : MeshEvent
+    data class RouteRecovered(val destinationPeerId: String, val newNextHopPeerId: String, val hopCount: Int) : MeshEvent
     data class Notice(val text: String) : MeshEvent
 }
 
@@ -99,6 +101,12 @@ class MeshRouter(
     private val readerJobs = ConcurrentHashMap<String, Job>()
     private val unauthenticatedReaders = ConcurrentHashMap<String, Job>()
     private val configMutex = Mutex()
+    private val conversationOrderMutex = Mutex()
+    private val lastRouteRequestAt = ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var needsRecoveryProbe: Boolean = false
+    @Volatile
+    private var routesDirty: Boolean = true
 
     @Volatile
     var config = MeshConfigSnapshot()
@@ -122,7 +130,14 @@ class MeshRouter(
         if (maintenanceJob?.isActive == true) return
         maintenanceJob = scope.launch {
             while (isActive) {
-                delay(15_000L)
+                val hasQueued = runCatching {
+                    relayQueueDao.getActiveRelayStorageBytes() > 0L ||
+                        messageDao.getAllQueuedOutgoing().isNotEmpty()
+                }.getOrDefault(false)
+                // Adaptive interval: faster recovery when messages wait or a relay dropped;
+                // calmer interval when idle to reduce CPU and Bluetooth radio battery drain.
+                val intervalMs = if (hasQueued || needsRecoveryProbe) 6_000L else 25_000L
+                delay(intervalMs)
                 runMaintenanceTick()
             }
         }
@@ -229,8 +244,9 @@ class MeshRouter(
             readerJobs[remotePeerId] = readerJob
             unauthenticatedReaders.remove(link.linkId)
 
-            // Trigger mesh discovery & flush queued packets
-            discoverPeersAcrossMesh(BlueMezProtocol.BROADCAST_RECIPIENT)
+            // Trigger immediate mesh discovery (learning backup paths too) & flush queued packets
+            routesDirty = true
+            discoverPeersAcrossMesh(BlueMezProtocol.BROADCAST_RECIPIENT, force = true)
             flushQueuesForReachablePeers()
         }
         unauthenticatedReaders[link.linkId] = job
@@ -264,24 +280,57 @@ class MeshRouter(
         current.link.close()
         _activeSessions.value = directLinks.values.toList()
 
+        val now = System.currentTimeMillis()
         val affected = routingTable.invalidateNextHop(peerId)
+        val unroutedDestinations = mutableListOf<String>()
+
         affected.forEach { destId ->
-            val alt = routingTable.getRoute(destId)
-            if (alt == null) {
+            // Re-queue any in-flight packets awaiting E2E_ACK via the dead relay so they retry immediately
+            relayQueueDao.requeueAwaitingAckForRecipient(destId, now)
+
+            val alt = routingTable.getRoute(destId, now)
+            if (alt != null && directLinks.containsKey(alt.nextHopPeerId)) {
+                _events.emit(MeshEvent.RouteRecovered(destId, alt.nextHopPeerId, alt.hopCount))
+                _events.emit(
+                    MeshEvent.Notice("Switched to backup relay (${alt.hopCount} hop${if (alt.hopCount == 1) "" else "s"}) for ${destId.take(6)}")
+                )
+            } else {
+                unroutedDestinations.add(destId)
                 peerDao.updateRouteState(
                     peerId = destId,
                     status = PeerConnectivityStatus.TEMPORARILY_UNREACHABLE,
                     hopCount = -1,
                     nextHop = null,
                     routePath = "",
-                    lastSeenAt = System.currentTimeMillis()
+                    lastSeenAt = now
                 )
             }
         }
-        syncRoutesToPeers()
-        // Ask remaining neighbors for alternate routes
+
+        routesDirty = true
+        needsRecoveryProbe = true
+        syncRoutesToPeers(force = true)
+
+        // Immediately ask any surviving neighbors for alternate routes and flush promoted backups
         if (directLinks.isNotEmpty()) {
-            discoverPeersAcrossMesh(BlueMezProtocol.BROADCAST_RECIPIENT)
+            discoverPeersAcrossMesh(BlueMezProtocol.BROADCAST_RECIPIENT, force = true)
+            flushQueuesForReachablePeers()
+        }
+
+        // Notify the foreground service so it searches/reconnects via alternative nearby relays automatically
+        _events.emit(MeshEvent.RelayRecoveryNeeded(affectedPeerIds = unroutedDestinations.ifEmpty { listOf(peerId) }, failedNeighborId = peerId))
+    }
+
+    /**
+     * Generates a strictly increasing local timestamp per conversation so outgoing and
+     * incoming messages ALWAYS appear in exact send/receive order at the bottom of the chat,
+     * even if two phones have skewed wall clocks or send multiple messages within 1 ms.
+     */
+    suspend fun nextMonotonicTimestamp(conversationPeerId: String): Long {
+        return conversationOrderMutex.withLock {
+            val now = System.currentTimeMillis()
+            val latest = messageDao.getLatestTimestampForConversation(conversationPeerId) ?: 0L
+            maxOf(now, latest + 1L)
         }
     }
 
@@ -422,9 +471,20 @@ class MeshRouter(
 
     /**
      * Broadcasts an on-demand ROUTE_REQUEST across all directly connected peers.
+     * Cooldown prevents redundant flooding on bursts unless [force] is true.
      */
-    suspend fun discoverPeersAcrossMesh(targetPeerId: String = BlueMezProtocol.BROADCAST_RECIPIENT) {
+    suspend fun discoverPeersAcrossMesh(
+        targetPeerId: String = BlueMezProtocol.BROADCAST_RECIPIENT,
+        force: Boolean = false
+    ) {
         if (directLinks.isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (!force) {
+            val lastAt = lastRouteRequestAt[targetPeerId] ?: 0L
+            if (now - lastAt < 3_000L) return
+        }
+        lastRouteRequestAt[targetPeerId] = now
+
         val reqId = UUID.randomUUID().toString()
         val payload = PayloadCodecs.encodeRouteRequest(
             PayloadCodecs.RouteRequestPayload(
@@ -447,7 +507,7 @@ class MeshRouter(
             ttl = config.maxHopCount,
             payload = payload
         )
-        deduplicationDao.checkAndMarkSeen(packet.packetId, System.currentTimeMillis(), 120_000L)
+        deduplicationDao.checkAndMarkSeen(packet.packetId, now, 120_000L)
         directLinks.values.forEach { session ->
             session.link.sendPacket(packet)
         }
@@ -463,9 +523,9 @@ class MeshRouter(
         replyToMessageId: String? = null,
         replyToPreview: String? = null
     ): MessageEntity {
-        val now = System.currentTimeMillis()
+        val orderedTs = nextMonotonicTimestamp(recipientPeerId)
         val messageId = UUID.randomUUID().toString()
-        val route = routingTable.getRoute(recipientPeerId, now)
+        val route = routingTable.getRoute(recipientPeerId, orderedTs)
 
         val initialStatus = if (route != null && directLinks.containsKey(route.nextHopPeerId)) {
             MessageStatus.SENDING
@@ -483,8 +543,8 @@ class MeshRouter(
             replyToPreview = replyToPreview,
             status = initialStatus,
             isOutgoing = true,
-            createdAt = now,
-            updatedAt = now,
+            createdAt = orderedTs,
+            updatedAt = orderedTs,
             hopCount = route?.hopCount ?: 0,
             routeSummary = route?.routePath?.joinToString(" -> ") ?: "Queued (route unavailable)",
             isReadLocally = true
@@ -694,6 +754,9 @@ class MeshRouter(
         if (!isNew) {
             if (packet.type == PacketType.ENCRYPTED_ENVELOPE && packet.recipientId == localPeerId) {
                 sendHopAck(neighborPeerId, packet.packetId, packet.packetId.removePrefix("msg-"))
+            } else if (packet.type == PacketType.ROUTE_REQUEST) {
+                // Record alternate backup route arriving from a different neighbor WITHOUT re-flooding
+                recordAlternateRouteWithoutFlood(neighborPeerId, packet)
             }
             return
         }
@@ -746,13 +809,14 @@ class MeshRouter(
         val now = System.currentTimeMillis()
         val reversePath = listOf(localPeerId) + req.visitedPath.reversed()
         val hopsToOrigin = req.visitedPath.size
-        routingTable.updateRoute(
+        val changed = routingTable.updateRoute(
             destinationPeerId = req.originPeerId,
             nextHopPeerId = neighborPeerId,
             hopCount = hopsToOrigin,
             routePath = reversePath,
             now = now
         )
+        if (changed) routesDirty = true
         upsertIndirectPeerStub(
             peerId = req.originPeerId,
             displayName = req.originDisplayName,
@@ -781,7 +845,7 @@ class MeshRouter(
             )
             val respPacket = MeshPacket(
                 type = PacketType.ROUTE_RESPONSE,
-                packetId = "rresp-${req.requestId}-$localPeerId",
+                packetId = "rresp-${req.requestId}-$localPeerId-$neighborPeerId",
                 senderId = localPeerId,
                 recipientId = req.originPeerId,
                 previousHopId = localPeerId,
@@ -807,6 +871,58 @@ class MeshRouter(
             }
         }
         syncRoutesToPeers()
+    }
+
+    /**
+     * Records a secondary backup route when a duplicate ROUTE_REQUEST arrives over a
+     * different neighbor link, and replies unicast back along that neighbor so upstream nodes
+     * also learn the backup path without causing a broadcast storm.
+     */
+    private suspend fun recordAlternateRouteWithoutFlood(neighborPeerId: String, packet: MeshPacket) {
+        val req = runCatching { PayloadCodecs.decodeRouteRequest(packet.payload) }.getOrNull() ?: return
+        if (req.visitedPath.contains(localPeerId) || req.originPeerId == localPeerId) return
+
+        val now = System.currentTimeMillis()
+        val reversePath = listOf(localPeerId) + req.visitedPath.reversed()
+        val hopsToOrigin = req.visitedPath.size
+        val changed = routingTable.updateRoute(
+            destinationPeerId = req.originPeerId,
+            nextHopPeerId = neighborPeerId,
+            hopCount = hopsToOrigin,
+            routePath = reversePath,
+            now = now
+        )
+        if (changed) {
+            routesDirty = true
+            syncRoutesToPeers()
+        }
+        if (req.targetPeerId == localPeerId || req.targetPeerId == BlueMezProtocol.BROADCAST_RECIPIENT) {
+            val forwardPath = req.visitedPath + localPeerId
+            val respPayload = PayloadCodecs.encodeRouteResponse(
+                PayloadCodecs.RouteResponsePayload(
+                    requestId = req.requestId,
+                    responderPeerId = localPeerId,
+                    responderDisplayName = config.displayName,
+                    signingPublicKey = localIdentity.signingPublicKey,
+                    agreementPublicKey = localIdentity.agreementPublicKey,
+                    hopCount = forwardPath.size - 1,
+                    routePath = forwardPath,
+                    relayEnabled = config.relayEnabled
+                )
+            )
+            directLinks[neighborPeerId]?.link?.sendPacket(
+                MeshPacket(
+                    type = PacketType.ROUTE_RESPONSE,
+                    packetId = "rresp-${req.requestId}-$localPeerId-$neighborPeerId",
+                    senderId = localPeerId,
+                    recipientId = req.originPeerId,
+                    previousHopId = localPeerId,
+                    hopCount = 0,
+                    ttl = config.maxHopCount,
+                    payload = respPayload
+                )
+            )
+        }
     }
 
     private suspend fun handleRouteResponse(neighborPeerId: String, packet: MeshPacket) {
@@ -932,6 +1048,9 @@ class MeshRouter(
 
             val route = routingTable.getRoute(envelope.senderId, now)
             val hops = (packet.hopCount + 1).coerceAtLeast(1)
+            // Always order incoming messages strictly at the bottom using local monotonic arrival time
+            // instead of the sender phone's potentially skewed wall clock.
+            val orderedTs = nextMonotonicTimestamp(envelope.senderId)
             val entity = MessageEntity(
                 messageId = chatContent.messageId,
                 conversationPeerId = envelope.senderId,
@@ -942,7 +1061,7 @@ class MeshRouter(
                 replyToPreview = chatContent.replyToPreview,
                 status = MessageStatus.DELIVERED,
                 isOutgoing = false,
-                createdAt = envelope.createdAt,
+                createdAt = orderedTs,
                 updatedAt = now,
                 hopCount = hops,
                 routeSummary = route?.routePath?.joinToString(" -> ") ?: "$hops hop(s)",
@@ -1134,24 +1253,35 @@ class MeshRouter(
 
     private suspend fun runMaintenanceTick() {
         val now = System.currentTimeMillis()
-        routingTable.pruneExpired(now)
+        val pruned = routingTable.pruneExpired(now)
+        if (pruned > 0) routesDirty = true
         relayQueueDao.expireOldItems(now)
         relayQueueDao.pruneCompleted(now - 24L * 60L * 60L * 1000L)
         deduplicationDao.pruneExpired(now)
 
-        // Send keepalives to active direct links
-        val keepalive = MeshPacket(
-            type = PacketType.KEEPALIVE,
-            packetId = "ka-${UUID.randomUUID()}",
-            senderId = localPeerId,
-            recipientId = BlueMezProtocol.BROADCAST_RECIPIENT,
-            ttl = 1
-        )
-        directLinks.values.forEach { session ->
-            session.link.sendPacket(keepalive)
+        if (directLinks.isNotEmpty()) {
+            // Send lightweight keepalives to active direct links
+            val keepalive = MeshPacket(
+                type = PacketType.KEEPALIVE,
+                packetId = "ka-${UUID.randomUUID()}",
+                senderId = localPeerId,
+                recipientId = BlueMezProtocol.BROADCAST_RECIPIENT,
+                ttl = 1
+            )
+            directLinks.values.forEach { session ->
+                session.link.sendPacket(keepalive)
+            }
+            if (needsRecoveryProbe) {
+                discoverPeersAcrossMesh(BlueMezProtocol.BROADCAST_RECIPIENT, force = false)
+            }
         }
         flushQueuesForReachablePeers()
-        syncRoutesToPeers()
+        val stillQueued = relayQueueDao.getActiveRelayStorageBytes() > 0L ||
+            messageDao.getAllQueuedOutgoing().isNotEmpty()
+        if (!stillQueued && directLinks.isNotEmpty()) {
+            needsRecoveryProbe = false
+        }
+        syncRoutesToPeers(force = pruned > 0)
     }
 
     private suspend fun upsertIndirectPeerStub(
@@ -1216,7 +1346,9 @@ class MeshRouter(
         }
     }
 
-    private suspend fun syncRoutesToPeers() {
+    private suspend fun syncRoutesToPeers(force: Boolean = false) {
+        if (!force && !routesDirty) return
+        routesDirty = false
         val now = System.currentTimeMillis()
         val routes = routingTable.getAllActiveRoutes(now)
         _activeRoutes.value = routes

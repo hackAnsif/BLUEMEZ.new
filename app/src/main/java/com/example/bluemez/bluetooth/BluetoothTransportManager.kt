@@ -75,7 +75,7 @@ class BluetoothTransportManager(
     companion object {
         val BLUEMEZ_SERVICE_UUID: UUID = UUID.fromString("8d4b7c20-3f9e-4b88-9b71-3e5f8a220101")
         const val BLUEMEZ_SERVICE_NAME = "BlueMezMeshV1"
-        private const val CONNECT_TIMEOUT_MS = 12_000L
+        private const val CONNECT_TIMEOUT_MS = 8_000L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

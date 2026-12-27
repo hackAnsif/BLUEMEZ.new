@@ -39,4 +39,28 @@ class RoutingTableTest {
         assertNull(table.getRoute("C"))
         assertEquals("E", table.getNextHop("D"))
     }
+
+    @Test
+    fun `multi-path failover promotes backup relay automatically when primary relay fails`() {
+        val table = MeshRoutingTable()
+        val t0 = 1000L
+
+        // Primary 2-hop path via B, backup 3-hop path via C->X
+        assertTrue(table.updateRoute("D", "B", 2, listOf("A", "B", "D"), now = t0))
+        assertTrue(table.updateRoute("D", "C", 3, listOf("A", "C", "X", "D"), now = t0 + 50L))
+
+        // Best route must stay shortest hop via B
+        assertEquals("B", table.getNextHop("D", now = t0 + 100L))
+        assertEquals(2, table.getAlternateRoutes("D", now = t0 + 100L).size)
+
+        // When intermediate relay B disconnects, backup route via C must promote instantaneously!
+        val affected = table.invalidateNextHop("B")
+        assertTrue(affected.contains("D"))
+        assertEquals("C", table.getNextHop("D", now = t0 + 200L))
+        assertEquals(3, table.getRoute("D", now = t0 + 200L)?.hopCount)
+
+        // When intermediate node X (inside routePath, not direct neighbor) fails, route via C->X is removed
+        table.invalidateNextHop("X")
+        assertNull(table.getRoute("D", now = t0 + 300L))
+    }
 }

@@ -43,6 +43,10 @@ class BlueMezMeshService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var reconnectJob: Job? = null
+    private var observerJob: Job? = null
+    private val failedAddressCooldownUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    @Volatile
+    private var urgentRecoveryRequested: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -80,37 +84,146 @@ class BlueMezMeshService : Service() {
     }
 
     private fun startObservers(container: com.example.bluemez.BlueMezContainer) {
-        serviceScope.launch {
-            container.meshRouter.activeSessions.collect { sessions ->
-                container.notifier.updateServiceNotification(
-                    activePeers = sessions.size,
-                    relayEnabled = container.meshRouter.config.relayEnabled
-                )
+        observerJob?.cancel()
+        observerJob = serviceScope.launch {
+            launch {
+                container.meshRouter.activeSessions.collect { sessions ->
+                    container.notifier.updateServiceNotification(
+                        activePeers = sessions.size,
+                        relayEnabled = container.meshRouter.config.relayEnabled
+                    )
+                }
             }
+            launch {
+                container.meshRouter.events.collect { event ->
+                    if (event is com.example.bluemez.mesh.MeshEvent.RelayRecoveryNeeded) {
+                        val failedAddr = container.database.peerDao().getPeer(event.failedNeighborId)?.bluetoothAddress
+                        if (!failedAddr.isNullOrBlank()) {
+                            // Short cooldown prevents hammering the exact link that just died
+                            failedAddressCooldownUntil[failedAddr] = System.currentTimeMillis() + 18_000L
+                        }
+                        urgentRecoveryRequested = true
+                        attemptAlternateRelayRecovery(container)
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun attemptAlternateRelayRecovery(container: com.example.bluemez.BlueMezContainer) {
+        val settings = container.settingsRepository.getCurrent()
+        val btState = container.bluetoothTransport.state.value
+        if (!btState.isEnabled || !btState.connectPermissionGranted) return
+
+        val now = System.currentTimeMillis()
+        val activeSessions = container.meshRouter.activeSessions.value
+        val activeIds = activeSessions.map { it.peerId }.toSet()
+        if (activeIds.size >= settings.maxConnections) return
+
+        // Gather candidate addresses in priority order:
+        // 1. Saved/known trusted friends or relay-enabled peers
+        // 2. Other known BlueMez peers
+        // 3. Recently discovered or bonded Bluetooth devices
+        val knownPeers = container.database.peerDao().getAllPeers()
+        val activeAddresses = knownPeers
+            .filter { it.peerId in activeIds && !it.bluetoothAddress.isNullOrBlank() }
+            .mapNotNull { it.bluetoothAddress }
+            .toSet()
+
+        val peerCandidates = knownPeers
+            .filter { it.peerId !in activeIds && !it.bluetoothAddress.isNullOrBlank() }
+            .sortedWith(
+                compareByDescending<com.example.bluemez.data.PeerEntity> { it.isFriend }
+                    .thenByDescending { it.relayEnabled }
+                    .thenByDescending { it.lastConnectedAt }
+            )
+            .mapNotNull { it.bluetoothAddress }
+
+        val discoveredCandidates = container.bluetoothTransport.discoveredDevices.value
+            .sortedByDescending { it.rssi ?: Int.MIN_VALUE }
+            .map { it.address }
+
+        val bondedCandidates = container.bluetoothTransport.bondedDevices.value
+            .map { it.address }
+
+        val candidateAddresses = (peerCandidates + discoveredCandidates + bondedCandidates)
+            .distinct()
+            .filter { addr ->
+                addr !in activeAddresses && now >= (failedAddressCooldownUntil[addr] ?: 0L)
+            }
+            .take(3)
+
+        var connectedAny = false
+        for (addr in candidateAddresses) {
+            if (container.meshRouter.activeConnectionCount() >= settings.maxConnections) break
+            val result = container.bluetoothTransport.connectToDevice(addr)
+            if (result.isSuccess) {
+                failedAddressCooldownUntil.remove(addr)
+                connectedAny = true
+                // Wait briefly for handshake & route discovery to complete before trying extras
+                delay(1_200L)
+                if (container.meshRouter.activeConnectionCount() >= 2) break
+            } else {
+                // Exponential-style short cooldown on unreachable device to save radio battery
+                failedAddressCooldownUntil[addr] = System.currentTimeMillis() + 30_000L
+            }
+        }
+
+        // If no alternate link connected and we still have capacity, trigger a fresh scan to find nearby relays
+        if (!connectedAny && container.bluetoothTransport.hasScanPermission() && !btState.isDiscovering) {
+            container.bluetoothTransport.startDiscovery()
+        }
+        if (connectedAny) {
+            urgentRecoveryRequested = false
+            container.meshRouter.flushQueuesForReachablePeers()
         }
     }
 
     private fun startBoundedAutoReconnect(container: com.example.bluemez.BlueMezContainer) {
         reconnectJob?.cancel()
         reconnectJob = serviceScope.launch {
+            var backoffMs = 8_000L
             while (isActive) {
-                delay(45_000L)
+                val hasQueued = runCatching {
+                    container.database.messageDao().getAllQueuedOutgoing().isNotEmpty() ||
+                        container.database.relayQueueDao().getActiveRelayStorageBytes() > 0L
+                }.getOrDefault(false)
+
+                val waitMs = when {
+                    urgentRecoveryRequested -> 5_000L
+                    hasQueued -> backoffMs.coerceAtMost(30_000L)
+                    else -> 45_000L
+                }
+                delay(waitMs)
+
                 val settings = container.settingsRepository.getCurrent()
                 val btState = container.bluetoothTransport.state.value
-                if (!settings.autoReconnect || !btState.isEnabled || !btState.connectPermissionGranted) {
+                if ((!settings.autoReconnect && !urgentRecoveryRequested && !hasQueued) ||
+                    !btState.isEnabled ||
+                    !btState.connectPermissionGranted
+                ) {
                     continue
                 }
-                val activeIds = container.meshRouter.activeSessions.value.map { it.peerId }.toSet()
-                if (activeIds.size >= settings.maxConnections) continue
 
-                val friends = container.database.peerDao().getAllPeers()
-                    .filter { it.isFriend && it.peerId !in activeIds && !it.bluetoothAddress.isNullOrBlank() }
-                    .take(2)
+                val before = container.meshRouter.activeConnectionCount()
+                if (before >= settings.maxConnections) {
+                    urgentRecoveryRequested = false
+                    backoffMs = 8_000L
+                    continue
+                }
 
-                for (friend in friends) {
-                    val addr = friend.bluetoothAddress ?: continue
-                    if (container.meshRouter.activeConnectionCount() >= settings.maxConnections) break
-                    container.bluetoothTransport.connectToDevice(addr)
+                // Clear expired cooldowns automatically
+                val now = System.currentTimeMillis()
+                failedAddressCooldownUntil.entries.removeIf { it.value <= now }
+
+                attemptAlternateRelayRecovery(container)
+
+                val after = container.meshRouter.activeConnectionCount()
+                backoffMs = if (after > before) {
+                    urgentRecoveryRequested = false
+                    8_000L
+                } else {
+                    (backoffMs * 2L).coerceAtMost(60_000L)
                 }
             }
         }
@@ -119,6 +232,9 @@ class BlueMezMeshService : Service() {
     private fun stopMesh() {
         _isRunning.value = false
         reconnectJob?.cancel()
+        observerJob?.cancel()
+        urgentRecoveryRequested = false
+        failedAddressCooldownUntil.clear()
         val container = (application as BlueMezApplication).container
         container.bluetoothTransport.stopDiscovery()
         container.bluetoothTransport.stopServer()

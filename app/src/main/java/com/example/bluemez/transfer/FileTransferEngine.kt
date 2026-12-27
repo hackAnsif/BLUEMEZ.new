@@ -626,6 +626,7 @@ class FileTransferEngine(
             updatedAt = now
         )
 
+        val orderedTs = meshRouter.nextMonotonicTimestamp(session.senderId)
         val category = FileValidation.categorizeMime(session.mimeType)?.name ?: "FILE"
         messageDao.upsertMessage(
             MessageEntity(
@@ -641,7 +642,7 @@ class FileTransferEngine(
                 attachmentSize = session.totalSize,
                 status = MessageStatus.DELIVERED,
                 isOutgoing = false,
-                createdAt = now,
+                createdAt = orderedTs,
                 updatedAt = now,
                 isReadLocally = false
             )

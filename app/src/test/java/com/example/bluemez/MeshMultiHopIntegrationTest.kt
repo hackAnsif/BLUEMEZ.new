@@ -164,4 +164,117 @@ class MeshMultiHopIntegrationTest {
             dbC.close()
         }
     }
+
+    @Test
+    fun `four-node diamond automatically fails over when intermediate relay drops and keeps strict message order`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbA = Room.inMemoryDatabaseBuilder(context, BlueMezDatabase::class.java).allowMainThreadQueries().build()
+        val dbB = Room.inMemoryDatabaseBuilder(context, BlueMezDatabase::class.java).allowMainThreadQueries().build()
+        val dbC = Room.inMemoryDatabaseBuilder(context, BlueMezDatabase::class.java).allowMainThreadQueries().build()
+        val dbD = Room.inMemoryDatabaseBuilder(context, BlueMezDatabase::class.java).allowMainThreadQueries().build()
+
+        val scopeA = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scopeB = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scopeC = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val scopeD = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+        val idA = CryptoEngine.generateIdentity()
+        val idB = CryptoEngine.generateIdentity()
+        val idC = CryptoEngine.generateIdentity()
+        val idD = CryptoEngine.generateIdentity()
+
+        val routerA = MeshRouter(idA, dbA.peerDao(), dbA.messageDao(), dbA.relayQueueDao(), dbA.deduplicationDao(), scopeA)
+        val routerB = MeshRouter(idB, dbB.peerDao(), dbB.messageDao(), dbB.relayQueueDao(), dbB.deduplicationDao(), scopeB)
+        val routerC = MeshRouter(idC, dbC.peerDao(), dbC.messageDao(), dbC.relayQueueDao(), dbC.deduplicationDao(), scopeC)
+        val routerD = MeshRouter(idD, dbD.peerDao(), dbD.messageDao(), dbD.relayQueueDao(), dbD.deduplicationDao(), scopeD)
+
+        routerA.updateConfig(MeshConfigSnapshot(displayName = "Phone A", requirePeerApproval = false))
+        routerB.updateConfig(MeshConfigSnapshot(displayName = "Relay B", relayEnabled = true, requirePeerApproval = false))
+        routerC.updateConfig(MeshConfigSnapshot(displayName = "Relay C", relayEnabled = true, requirePeerApproval = false))
+        routerD.updateConfig(MeshConfigSnapshot(displayName = "Phone D", requirePeerApproval = false))
+
+        try {
+            // Diamond topology: A <-> B <-> D AND A <-> C <-> D
+            val (abA, abB) = createPipePair("Phone A", "Relay B")
+            val (bdB, bdD) = createPipePair("Relay B", "Phone D")
+            val (acA, acC) = createPipePair("Phone A", "Relay C")
+            val (cdC, cdD) = createPipePair("Relay C", "Phone D")
+
+            routerA.attachLink(abA)
+            routerB.attachLink(abB)
+            routerB.attachLink(bdB)
+            routerD.attachLink(bdD)
+            routerA.attachLink(acA)
+            routerC.attachLink(acC)
+            routerC.attachLink(cdC)
+            routerD.attachLink(cdD)
+
+            // Wait for A and D to discover each other across BOTH relays
+            waitUntil {
+                dbA.peerDao().getPeer(idD.peerId)?.hopCount == 2 &&
+                    dbD.peerDao().getPeer(idA.peerId)?.hopCount == 2
+            }
+            // Also force a fresh discovery pass once all 4 links are established so backup routes are populated
+            routerA.discoverPeersAcrossMesh(idD.peerId, force = true)
+            delay(250L)
+
+            // Message 1 from A -> D
+            val m1 = routerA.sendTextMessage(idD.peerId, "Msg 1 from A")
+            waitUntil {
+                dbD.messageDao().getMessage(m1.messageId) != null &&
+                    dbA.messageDao().getMessage(m1.messageId)?.status == MessageStatus.DELIVERED
+            }
+            assertNotNull(dbD.messageDao().getMessage(m1.messageId))
+
+            // Simulate intermediate Relay B dying completely!
+            abA.close()
+            abB.close()
+            bdB.close()
+            bdD.close()
+            waitUntil { routerA.activeConnectionCount() == 1 && routerD.activeConnectionCount() == 1 }
+
+            // Conversation continues seamlessly through Relay C without user intervention
+            val m2 = routerD.sendTextMessage(idA.peerId, "Msg 2 reply from D via C")
+            waitUntil { dbA.messageDao().getMessage(m2.messageId) != null }
+            val m3 = routerA.sendTextMessage(idD.peerId, "Msg 3 follow-up from A via C")
+            waitUntil {
+                dbD.messageDao().getMessage(m3.messageId) != null &&
+                    dbA.messageDao().getMessage(m3.messageId)?.status == MessageStatus.DELIVERED
+            }
+
+            // Verify exact chronological alternating order & alignment flags on BOTH phones
+            val onA = listOfNotNull(
+                dbA.messageDao().getMessage(m1.messageId),
+                dbA.messageDao().getMessage(m2.messageId),
+                dbA.messageDao().getMessage(m3.messageId)
+            ).sortedBy { it.createdAt }
+            assertEquals(listOf("Msg 1 from A", "Msg 2 reply from D via C", "Msg 3 follow-up from A via C"), onA.map { it.body })
+            assertEquals(listOf(true, false, true), onA.map { it.isOutgoing })
+            assertTrue(onA[0].createdAt < onA[1].createdAt)
+            assertTrue(onA[1].createdAt < onA[2].createdAt)
+
+            val onD = listOfNotNull(
+                dbD.messageDao().getMessage(m1.messageId),
+                dbD.messageDao().getMessage(m2.messageId),
+                dbD.messageDao().getMessage(m3.messageId)
+            ).sortedBy { it.createdAt }
+            assertEquals(listOf("Msg 1 from A", "Msg 2 reply from D via C", "Msg 3 follow-up from A via C"), onD.map { it.body })
+            assertEquals(listOf(false, true, false), onD.map { it.isOutgoing })
+            assertTrue(onD[0].createdAt < onD[1].createdAt)
+            assertTrue(onD[1].createdAt < onD[2].createdAt)
+        } finally {
+            routerA.stopAll()
+            routerB.stopAll()
+            routerC.stopAll()
+            routerD.stopAll()
+            scopeA.cancel()
+            scopeB.cancel()
+            scopeC.cancel()
+            scopeD.cancel()
+            dbA.close()
+            dbB.close()
+            dbC.close()
+            dbD.close()
+        }
+    }
 }

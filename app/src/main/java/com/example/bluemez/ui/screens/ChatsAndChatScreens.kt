@@ -8,6 +8,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -80,8 +87,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -111,6 +124,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
 
 @Composable
 fun ChatsScreen(
@@ -383,9 +398,36 @@ fun ChatScreen(
     }
 
     val visibleMessages = remember(messages, searchQuery, showSearch) {
-        if (!showSearch || searchQuery.isBlank()) messages
-        else messages.filter { it.body.contains(searchQuery, ignoreCase = true) }
+        val ordered = if (messages.size > 1 && messages.zipWithNext().any { (a, b) -> a.createdAt > b.createdAt }) {
+            messages.sortedBy { it.createdAt }
+        } else {
+            messages
+        }
+        if (!showSearch || searchQuery.isBlank()) ordered
+        else ordered.filter { it.body.contains(searchQuery, ignoreCase = true) }
     }
+
+    // Single shared LED animation driver & date formatter for the entire chat list (60fps, low CPU/battery)
+    val bubbleLedTransition = rememberInfiniteTransition(label = "bubble_led_shared")
+    val ledRotation by bubbleLedTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4800, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "bubble_led_rot"
+    )
+    val ledPulse by bubbleLedTransition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "bubble_led_pulse"
+    )
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     // Track keyboard visibility cleanly without jarring recompositions
     val imeBottomPx = WindowInsets.ime.getBottom(density)
@@ -401,10 +443,10 @@ fun ChatScreen(
         }
     }
 
-    // Scroll smoothly when new messages arrive
-    LaunchedEffect(peerId, messages.size) {
+    // Always scroll cleanly to the newest message at the bottom when opening chat or sending/receiving
+    LaunchedEffect(peerId, visibleMessages.size, visibleMessages.lastOrNull()?.messageId) {
         onMarkRead()
-        if (visibleMessages.isNotEmpty() && !showSearch && (isNearBottom || messages.lastOrNull()?.isOutgoing == true)) {
+        if (visibleMessages.isNotEmpty() && !showSearch && (isNearBottom || visibleMessages.lastOrNull()?.isOutgoing == true)) {
             listState.animateScrollToItem(visibleMessages.lastIndex)
         }
     }
@@ -638,16 +680,23 @@ fun ChatScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    items(visibleMessages, key = { it.messageId }) { msg ->
+                    items(
+                        items = visibleMessages,
+                        key = { it.messageId },
+                        contentType = { it.attachmentType ?: "TEXT" }
+                    ) { msg ->
                         val transfer = msg.attachmentTransferId?.let { transfersById[it] }
                         val thumbFile = msg.attachmentTransferId?.let { thumbnailFor(it) }
                         ChatMessageBubble(
                             message = msg,
                             transfer = transfer,
                             thumbnailFile = thumbFile,
+                            ledRotation = ledRotation,
+                            ledPulse = ledPulse,
+                            timeFormat = timeFormat,
                             onLongClickOrTap = { selectedMessage = msg },
                             onRetry = { onRetryMessage(msg.messageId) },
                             onCancelTransfer = { tid -> onCancelTransfer(tid) },
@@ -879,59 +928,108 @@ fun ChatScreen(
     }
 }
 
+private val LedRingRed = Color(0xFFFF3358)
+private val LedRingGreen = Color(0xFF00E676)
+private val OutgoingBubbleDarkStart = Color(0xFF0D2844)
+private val OutgoingBubbleDarkEnd = Color(0xFF091B30)
+private val IncomingBubbleDarkStart = Color(0xFF101C30)
+private val IncomingBubbleDarkEnd = Color(0xFF0B1424)
+
 @Composable
 private fun ChatMessageBubble(
     message: MessageEntity,
     transfer: FileTransferEntity?,
     thumbnailFile: File?,
+    ledRotation: Float,
+    ledPulse: Float,
+    timeFormat: SimpleDateFormat,
     onLongClickOrTap: () -> Unit,
     onRetry: () -> Unit,
     onCancelTransfer: (String) -> Unit,
     onRetryTransfer: (String) -> Unit,
     onOpenAttachment: (String) -> Unit
 ) {
+    // Strict WhatsApp-style alignment: my outgoing messages right, incoming messages left
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
     val bubbleBrush = if (message.isOutgoing) {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.primaryContainer,
-                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
-            )
-        )
+        Brush.linearGradient(listOf(OutgoingBubbleDarkStart, OutgoingBubbleDarkEnd))
     } else {
-        Brush.linearGradient(
-            listOf(
-                MaterialTheme.colorScheme.surfaceContainerHigh,
-                MaterialTheme.colorScheme.surfaceContainer
-            )
-        )
+        Brush.linearGradient(listOf(IncomingBubbleDarkStart, IncomingBubbleDarkEnd))
     }
-    val textColor = if (message.isOutgoing) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurface
-    }
+    val textColor = Color(0xFFF3F7FF)
     val bubbleShape = RoundedCornerShape(
-        topStart = 22.dp,
-        topEnd = 22.dp,
-        bottomStart = if (message.isOutgoing) 22.dp else 6.dp,
-        bottomEnd = if (message.isOutgoing) 6.dp else 22.dp
+        topStart = 26.dp,
+        topEnd = 26.dp,
+        bottomStart = if (message.isOutgoing) 26.dp else 10.dp,
+        bottomEnd = if (message.isOutgoing) 10.dp else 26.dp
     )
-    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    // Opposite phase offsets keep both sides lively while staying visually harmonious
+    val phaseOffset = if (message.isOutgoing) 0f else 180f
 
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(if (message.isOutgoing) "bubble_outgoing" else "bubble_incoming"),
         horizontalAlignment = alignment
     ) {
         Box(
             modifier = Modifier
-                .widthIn(max = 310.dp)
+                .widthIn(min = 96.dp, max = 310.dp)
+                .padding(horizontal = 2.dp, vertical = 2.dp)
+                .drawBehind {
+                    val strokePx = 2.dp.toPx()
+                    val glowPx = 5.5.dp.toPx()
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    val angleRad = Math.toRadians(((ledRotation + phaseOffset) % 360f).toDouble())
+                    val cosA = cos(angleRad).toFloat()
+                    val sinA = sin(angleRad).toFloat()
+                    val span = maxOf(size.width, size.height) * 0.62f
+                    val start = Offset(center.x - cosA * span, center.y - sinA * span)
+                    val end = Offset(center.x + cosA * span, center.y + sinA * span)
+
+                    val outline = bubbleShape.createOutline(size, layoutDirection, this)
+
+                    // Outer soft blinking red & green LED ambient glow hugging the exact pill outline
+                    val ledGlowBrush = Brush.linearGradient(
+                        colors = listOf(
+                            LedRingGreen.copy(alpha = 0.28f * ledPulse),
+                            Color.Transparent,
+                            Color.Transparent,
+                            LedRingRed.copy(alpha = 0.28f * ledPulse)
+                        ),
+                        start = start,
+                        end = end
+                    )
+                    drawOutline(
+                        outline = outline,
+                        brush = ledGlowBrush,
+                        style = Stroke(width = glowPx)
+                    )
+
+                    // Crisp animated red & green LED border ring traveling smoothly around the bubble
+                    val ledRingBrush = Brush.linearGradient(
+                        colors = listOf(
+                            LedRingGreen.copy(alpha = 0.96f * ledPulse),
+                            LedRingGreen.copy(alpha = 0.34f),
+                            LedRingRed.copy(alpha = 0.34f),
+                            LedRingRed.copy(alpha = 0.96f * ledPulse)
+                        ),
+                        start = start,
+                        end = end
+                    )
+                    drawOutline(
+                        outline = outline,
+                        brush = ledRingBrush,
+                        style = Stroke(width = strokePx)
+                    )
+                }
+                .padding(2.dp)
                 .clip(bubbleShape)
                 .background(bubbleBrush)
                 .clickable(onClick = onLongClickOrTap)
         ) {
             Column(
-                modifier = Modifier.padding(12.dp),
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!message.replyToPreview.isNullOrBlank()) {
