@@ -1,5 +1,9 @@
 package com.example.bluemez.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -15,9 +19,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,7 +51,10 @@ import com.example.bluemez.bluetooth.BluetoothTransportState
 import com.example.bluemez.data.BlueMezSettings
 import com.example.bluemez.data.LanguagePreference
 import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.UserAvatar
+import com.example.bluemez.ui.components.cleanLocalImagePath
 import com.example.bluemez.ui.components.topSafeAreaPadding
+import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.ThemePreference
 import kotlin.math.roundToInt
 
@@ -72,13 +81,22 @@ fun SettingsScreen(
     onUpdateNotifications: (Boolean) -> Unit,
     onUpdateRequireApproval: (Boolean) -> Unit,
     onClearRelayQueue: () -> Unit,
-    onDeleteAllData: () -> Unit
+    onDeleteAllData: () -> Unit,
+    onSetSelfAvatar: (Uri) -> Unit = {},
+    onRemoveSelfAvatar: () -> Unit = {},
+    onViewAvatar: (MediaViewerTarget) -> Unit = {}
 ) {
     var nameDraft by remember(settings.displayName) { mutableStateOf(settings.displayName) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var expandMesh by remember { mutableStateOf(false) }
     var expandMedia by remember { mutableStateOf(false) }
     var expandPrivacy by remember { mutableStateOf(false) }
+
+    val avatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onSetSelfAvatar(uri)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -97,6 +115,74 @@ fun SettingsScreen(
         // Identity & Appearance (Primary visible card)
         item {
             SettingsCard("Profile & Theme") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    UserAvatar(
+                        avatarPath = settings.selfAvatarPath,
+                        updatedAt = settings.selfAvatarUpdatedAt,
+                        fallbackText = settings.displayName.ifBlank { "BM" },
+                        size = 72.dp,
+                        ringWidth = 2.2.dp,
+                        ringColor = CyanAccent,
+                        isActive = true,
+                        onClick = {
+                            val clean = cleanLocalImagePath(settings.selfAvatarPath)
+                            if (clean != null) {
+                                onViewAvatar(
+                                    MediaViewerTarget(
+                                        filePath = clean,
+                                        fileName = "${settings.displayName} Avatar",
+                                        mimeType = "image/jpeg",
+                                        isVideo = false
+                                    )
+                                )
+                            } else {
+                                avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        }
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Profile Picture",
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        Text(
+                            text = "Stored locally on this device only.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    avatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                shape = CircleShape,
+                                modifier = Modifier.testTag("change_self_avatar_button")
+                            ) {
+                                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (settings.selfAvatarPath.isNullOrBlank()) "Choose" else "Change")
+                            }
+                            if (!settings.selfAvatarPath.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = onRemoveSelfAvatar,
+                                    modifier = Modifier.testTag("remove_self_avatar_button")
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(2.dp))
+                                    Text("Remove")
+                                }
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = nameDraft,
                     onValueChange = { nameDraft = it },
@@ -252,7 +338,7 @@ fun SettingsScreen(
         item {
             SettingsCard("Storage") {
                 Text(
-                    text = "Relay: ${(relayStorageUsedBytes / 1024).coerceAtLeast(0)} KB • Media: ${(mediaStorageUsedBytes / 1024).coerceAtLeast(0)} KB",
+                    text = "Relay: ${formatFileSizeLabel(relayStorageUsedBytes)} • Local Media & Voice: ${formatFileSizeLabel(mediaStorageUsedBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -299,9 +385,9 @@ fun SettingsScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Column {
-                        Text("BlueMez Offline Mesh v1", style = MaterialTheme.typography.titleSmall)
+                        Text("BlueMez Offline Mesh v1.0.4", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            text = "ECDH P-256 • HKDF-SHA256 • AES-256-GCM",
+                            text = "Local Storage Only • ECDH P-256 • AES-256-GCM",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

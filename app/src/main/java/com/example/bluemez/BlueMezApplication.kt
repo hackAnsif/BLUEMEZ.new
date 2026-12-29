@@ -29,6 +29,9 @@ class BlueMezContainer(context: Context) {
     val localIdentity: IdentityKeyPairBundle = identityStore.getOrCreateIdentity()
     val notifier = BlueMezNotifier(appContext)
 
+    val localMediaManager = com.example.bluemez.media.LocalMediaManager(appContext)
+    val voiceMessageManager = com.example.bluemez.audio.VoiceMessageManager(appContext)
+
     val bluetoothTransport = BluetoothTransportManager(appContext)
     val meshRouter = MeshRouter(
         localIdentity = localIdentity,
@@ -36,6 +39,14 @@ class BlueMezContainer(context: Context) {
         messageDao = database.messageDao(),
         relayQueueDao = database.relayQueueDao(),
         deduplicationDao = database.deduplicationDao(),
+        scope = appScope
+    )
+
+    val voiceCallManager = com.example.bluemez.call.BluetoothVoiceCallManager(
+        context = appContext,
+        localIdentity = localIdentity,
+        peerDao = database.peerDao(),
+        meshRouter = meshRouter,
         scope = appScope
     )
 
@@ -84,13 +95,22 @@ class BlueMezContainer(context: Context) {
 
         meshRouter.events
             .onEach { event ->
-                if (event is MeshEvent.MessageReceived) {
-                    val settings = settingsRepository.getCurrent()
-                    notifier.notifyIncomingMessage(
-                        senderName = event.senderName,
-                        preview = event.message.body,
-                        notificationsEnabled = settings.notificationsEnabled
-                    )
+                when (event) {
+                    is MeshEvent.MessageReceived -> {
+                        val settings = settingsRepository.getCurrent()
+                        notifier.notifyIncomingMessage(
+                            senderName = event.senderName,
+                            preview = event.message.body,
+                            notificationsEnabled = settings.notificationsEnabled
+                        )
+                    }
+                    is MeshEvent.AvatarUpdateArrived -> {
+                        val saved = localMediaManager.savePeerAvatarBytes(event.peerId, event.avatarBytes)
+                        if (saved != null) {
+                            settingsRepository.updatePeerAvatar(event.peerId, "${saved.absolutePath}?v=${event.updatedAt}")
+                        }
+                    }
+                    else -> Unit
                 }
             }
             .launchIn(appScope)

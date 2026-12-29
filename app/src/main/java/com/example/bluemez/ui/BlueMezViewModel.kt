@@ -7,10 +7,14 @@ import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.bluemez.BlueMezApplication
+import com.example.bluemez.audio.VoicePlaybackState
+import com.example.bluemez.audio.VoiceRecordingState
 import com.example.bluemez.bluetooth.BluetoothTransportState
 import com.example.bluemez.bluetooth.DiscoveredBluetoothDevice
+import com.example.bluemez.call.VoiceCallUiState
 import com.example.bluemez.crypto.CryptoEngine
 import com.example.bluemez.data.BlueMezSettings
+import com.example.bluemez.data.ChatWallpaperConfig
 import com.example.bluemez.data.ConversationSummaryRow
 import com.example.bluemez.data.FileTransferEntity
 import com.example.bluemez.data.LanguagePreference
@@ -24,6 +28,7 @@ import com.example.bluemez.mesh.PendingPeerApproval
 import com.example.bluemez.mesh.RouteEntry
 import com.example.bluemez.protocol.BlueMezProtocol
 import com.example.bluemez.service.BlueMezMeshService
+import com.example.bluemez.transfer.FileValidation
 import com.example.ui.theme.ThemePreference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -74,7 +79,11 @@ class BlueMezViewModel(application: Application) : AndroidViewModel(application)
     val transfers: StateFlow<List<FileTransferEntity>> = db.fileTransferDao().observeAllTransfers()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _mediaStorageBytes = MutableStateFlow(container.fileTransferEngine.getMediaStorageUsedBytes())
+    val voiceRecordingState: StateFlow<VoiceRecordingState> = container.voiceMessageManager.recordingState
+    val voicePlaybackState: StateFlow<VoicePlaybackState> = container.voiceMessageManager.playbackState
+    val voiceCallState: StateFlow<VoiceCallUiState> = container.voiceCallManager.state
+
+    private val _mediaStorageBytes = MutableStateFlow(computeTotalLocalMediaBytes())
     val mediaStorageBytes: StateFlow<Long> = _mediaStorageBytes.asStateFlow()
 
     private val _uiNotices = MutableSharedFlow<String>(extraBufferCapacity = 32)
@@ -108,7 +117,16 @@ class BlueMezViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshBluetoothAndStorage() {
         container.bluetoothTransport.refreshState()
-        _mediaStorageBytes.value = container.fileTransferEngine.getMediaStorageUsedBytes()
+        _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+    }
+
+    private fun computeTotalLocalMediaBytes(): Long =
+        container.fileTransferEngine.getMediaStorageUsedBytes() +
+            container.voiceMessageManager.getVoiceStorageUsedBytes() +
+            container.localMediaManager.getStorageUsedBytes()
+
+    fun emitNotice(message: String) {
+        _uiNotices.tryEmit(message)
     }
 
     fun startMeshNode() {
@@ -291,6 +309,174 @@ class BlueMezViewModel(application: Application) : AndroidViewModel(application)
         container.fileTransferEngine.retryTransfer(transferId)
     }
 
+    // --- Voice Messaging ---
+    fun startVoiceRecording() {
+        if (!container.voiceMessageManager.startRecording()) {
+            _uiNotices.tryEmit("Unable to access microphone for voice recording")
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        container.voiceMessageManager.cancelRecording()
+    }
+
+    fun stopAndSendVoiceRecording(peerId: String) {
+        val completed = container.voiceMessageManager.stopRecording()
+        if (completed == null) {
+            _uiNotices.tryEmit("Hold a little longer to record a voice message")
+            return
+        }
+        val durationLabel = container.voiceMessageManager.formatDuration(completed.durationMs)
+        viewModelScope.launch {
+            val res = container.fileTransferEngine.sendLocalFileToPeer(
+                peerId = peerId,
+                localFile = completed.file,
+                mimeType = completed.mimeType,
+                category = FileValidation.MediaCategory.AUDIO,
+                displayName = "voice_${completed.file.name.substringAfterLast('_')}",
+                bodyLabel = "Voice message ($durationLabel)"
+            )
+            res.onFailure { err ->
+                runCatching { completed.file.delete() }
+                _uiNotices.emit(err.message ?: "Failed to send voice message")
+            }.onSuccess {
+                _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+            }
+        }
+    }
+
+    fun toggleVoicePlayback(messageId: String, filePath: String) {
+        container.voiceMessageManager.togglePlayback(messageId, filePath)
+    }
+
+    fun seekVoicePlayback(messageId: String, fraction: Float) {
+        container.voiceMessageManager.seekTo(messageId, fraction)
+    }
+
+    fun formatVoiceDuration(ms: Long): String = container.voiceMessageManager.formatDuration(ms)
+
+    // --- Bluetooth Voice Calling ---
+    fun startVoiceCall(peerId: String) {
+        val res = container.voiceCallManager.startOutgoingCall(peerId)
+        res.onFailure { err ->
+            _uiNotices.tryEmit(err.message ?: "Unable to start Bluetooth voice call")
+        }
+    }
+
+    fun acceptVoiceCall() = container.voiceCallManager.acceptIncomingCall()
+    fun rejectVoiceCall() = container.voiceCallManager.rejectIncomingCall()
+    fun endVoiceCall() = container.voiceCallManager.endCall()
+    fun toggleCallMute() = container.voiceCallManager.toggleMute()
+    fun toggleCallSpeaker() = container.voiceCallManager.toggleSpeaker()
+    fun dismissEndedCall() = container.voiceCallManager.dismissEndedState()
+
+    // --- Local Profile Pictures ---
+    fun setSelfAvatar(uri: Uri) {
+        viewModelScope.launch {
+            val res = container.localMediaManager.saveSelfAvatar(uri)
+            res.onSuccess { file ->
+                val ts = System.currentTimeMillis()
+                container.settingsRepository.updateSelfAvatar(file.absolutePath, ts)
+                _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+                _uiNotices.emit("Profile picture saved locally")
+                launch(Dispatchers.IO) {
+                    val compact = container.localMediaManager.buildCompactSelfAvatarBytes(file.absolutePath)
+                    if (compact != null) {
+                        container.meshRouter.broadcastDirectAvatarUpdate(compact, ts)
+                    }
+                }
+            }.onFailure { err ->
+                _uiNotices.emit(err.message ?: "Could not save profile picture")
+            }
+        }
+    }
+
+    fun removeSelfAvatar() {
+        viewModelScope.launch {
+            container.localMediaManager.removeSelfAvatar()
+            container.settingsRepository.updateSelfAvatar(null, System.currentTimeMillis())
+            _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+            _uiNotices.emit("Profile picture removed")
+        }
+    }
+
+    fun setPeerAvatar(peerId: String, uri: Uri) {
+        viewModelScope.launch {
+            val res = container.localMediaManager.savePeerAvatar(peerId, uri)
+            res.onSuccess { file ->
+                val ts = System.currentTimeMillis()
+                container.settingsRepository.updatePeerAvatar(peerId, "${file.absolutePath}?v=$ts")
+                _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+                _uiNotices.emit("Peer photo saved locally")
+            }.onFailure { err ->
+                _uiNotices.emit(err.message ?: "Could not save peer photo")
+            }
+        }
+    }
+
+    fun removePeerAvatar(peerId: String) {
+        viewModelScope.launch {
+            container.localMediaManager.removePeerAvatar(peerId)
+            container.settingsRepository.updatePeerAvatar(peerId, null)
+            _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+            _uiNotices.emit("Peer photo removed")
+        }
+    }
+
+    // --- Per-Chat Wallpaper Customization ---
+    fun setChatWallpaperPreset(peerId: String, presetId: String) {
+        viewModelScope.launch {
+            val current = settings.value.chatWallpapers[peerId]
+            if (!current?.customImagePath.isNullOrBlank()) {
+                container.localMediaManager.removeChatWallpaper(peerId)
+            }
+            val next = if (presetId == "obsidian") null
+            else ChatWallpaperConfig(presetId = presetId, customImagePath = null, dimAlpha = current?.dimAlpha ?: 0.45f)
+            container.settingsRepository.updateChatWallpaper(peerId, next)
+            _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+        }
+    }
+
+    fun setChatWallpaperPhoto(peerId: String, uri: Uri) {
+        viewModelScope.launch {
+            val res = container.localMediaManager.saveChatWallpaper(peerId, uri)
+            res.onSuccess { file ->
+                val ts = System.currentTimeMillis()
+                val currentDim = settings.value.chatWallpapers[peerId]?.dimAlpha ?: 0.45f
+                container.settingsRepository.updateChatWallpaper(
+                    peerId,
+                    ChatWallpaperConfig(
+                        presetId = "custom",
+                        customImagePath = "${file.absolutePath}?v=$ts",
+                        dimAlpha = currentDim
+                    )
+                )
+                _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+                _uiNotices.emit("Chat wallpaper saved locally")
+            }.onFailure { err ->
+                _uiNotices.emit(err.message ?: "Could not save wallpaper image")
+            }
+        }
+    }
+
+    fun updateChatWallpaperDim(peerId: String, dimAlpha: Float) {
+        viewModelScope.launch {
+            val current = settings.value.chatWallpapers[peerId] ?: return@launch
+            container.settingsRepository.updateChatWallpaper(
+                peerId,
+                current.copy(dimAlpha = dimAlpha.coerceIn(0.15f, 0.85f))
+            )
+        }
+    }
+
+    fun resetChatWallpaper(peerId: String) {
+        viewModelScope.launch {
+            container.localMediaManager.removeChatWallpaper(peerId)
+            container.settingsRepository.updateChatWallpaper(peerId, null)
+            _mediaStorageBytes.value = computeTotalLocalMediaBytes()
+        }
+    }
+
     fun computeSasForPeer(peer: PeerEntity): String {
         if (peer.signingPublicKeyBase64.isBlank() || peer.agreementPublicKeyBase64.isBlank()) {
             return "------"
@@ -362,6 +548,8 @@ class BlueMezViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteAllData() = viewModelScope.launch(Dispatchers.IO) {
         BlueMezMeshService.stop(getApplication())
+        container.voiceMessageManager.clearAllVoiceFiles()
+        container.localMediaManager.clearAll()
         db.messageDao().deleteAllMessages()
         db.peerDao().deleteAllPeers()
         db.relayQueueDao().clearAll()
@@ -370,6 +558,12 @@ class BlueMezViewModel(application: Application) : AndroidViewModel(application)
         container.fileTransferEngine.clearTransferFiles()
         container.settingsRepository.resetAll()
         _mediaStorageBytes.value = 0L
-        _uiNotices.emit("All local BlueMez conversations, peers, and relay data deleted")
+        _uiNotices.emit("All local BlueMez conversations, peers, media, and relay data deleted")
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        container.voiceMessageManager.stopPlayback()
+        container.voiceMessageManager.cancelRecording()
     }
 }

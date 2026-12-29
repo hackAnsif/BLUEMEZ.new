@@ -70,6 +70,8 @@ sealed interface MeshEvent {
     data class MessageReceived(val message: MessageEntity, val senderName: String) : MeshEvent
     data class PeerApprovalNeeded(val approval: PendingPeerApproval) : MeshEvent
     data class TransferPacketArrived(val packet: MeshPacket) : MeshEvent
+    data class CallPacketArrived(val packet: MeshPacket) : MeshEvent
+    data class AvatarUpdateArrived(val peerId: String, val avatarBytes: ByteArray, val updatedAt: Long) : MeshEvent
     data class RelayRecoveryNeeded(val affectedPeerIds: List<String>, val failedNeighborId: String) : MeshEvent
     data class RouteRecovered(val destinationPeerId: String, val newNextHopPeerId: String, val hopCount: Int) : MeshEvent
     data class Notice(val text: String) : MeshEvent
@@ -165,6 +167,43 @@ class MeshRouter(
     }
 
     fun activeConnectionCount(): Int = directLinks.size
+
+    fun isDirectlyConnected(peerId: String): Boolean = directLinks[peerId]?.link?.isOpen == true
+
+    /**
+     * Fast direct-link packet send used by real-time voice calling and compact avatar sync.
+     * Returns true if written to the open Bluetooth RFCOMM socket immediately.
+     */
+    suspend fun sendDirectPacket(peerId: String, packet: MeshPacket): Boolean {
+        val session = directLinks[peerId] ?: return false
+        if (!session.link.isOpen) return false
+        return session.link.sendPacket(packet)
+    }
+
+    suspend fun broadcastDirectAvatarUpdate(avatarBytes: ByteArray, updatedAt: Long = System.currentTimeMillis()) {
+        if (directLinks.isEmpty() || avatarBytes.isEmpty()) return
+        val payload = PayloadCodecs.encodeAvatarUpdate(
+            PayloadCodecs.AvatarUpdatePayload(
+                mimeType = "image/jpeg",
+                avatarBytes = avatarBytes,
+                updatedAt = updatedAt
+            )
+        )
+        directLinks.values.forEach { session ->
+            if (session.link.isOpen) {
+                session.link.sendPacket(
+                    MeshPacket(
+                        type = PacketType.AVATAR_UPDATE,
+                        packetId = "avt-${localPeerId.take(8)}-$updatedAt",
+                        senderId = localPeerId,
+                        recipientId = session.peerId,
+                        ttl = 1,
+                        payload = payload
+                    )
+                )
+            }
+        }
+    }
 
     /**
      * Attaches a newly established [PeerLink], sends signed BlueMez Handshake,
@@ -746,6 +785,30 @@ class MeshRouter(
         if (packet.type == PacketType.KEEPALIVE) return
         if (packet.type == PacketType.PEER_DISCONNECT) {
             onDirectLinkDisconnected(neighborPeerId, null)
+            return
+        }
+
+        // Real-time voice call audio & signaling bypass SQLite dedup/relay storage for ultra-low latency
+        if (packet.type == PacketType.CALL_AUDIO ||
+            packet.type == PacketType.CALL_INVITE ||
+            packet.type == PacketType.CALL_ACCEPT ||
+            packet.type == PacketType.CALL_REJECT ||
+            packet.type == PacketType.CALL_END
+        ) {
+            if (packet.recipientId == localPeerId) {
+                _events.emit(MeshEvent.CallPacketArrived(packet))
+            }
+            return
+        }
+
+        // Compact avatar sync over direct link
+        if (packet.type == PacketType.AVATAR_UPDATE) {
+            if (packet.recipientId == localPeerId) {
+                val av = runCatching { PayloadCodecs.decodeAvatarUpdate(packet.payload) }.getOrNull()
+                if (av != null && av.avatarBytes.isNotEmpty() && av.avatarBytes.size <= 64 * 1024) {
+                    _events.emit(MeshEvent.AvatarUpdateArrived(neighborPeerId, av.avatarBytes, av.updatedAt))
+                }
+            }
             return
         }
 

@@ -1,5 +1,9 @@
 package com.example.bluemez.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,10 +28,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
@@ -54,10 +61,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.bluemez.crypto.CryptoEngine
+import com.example.bluemez.data.ChatWallpaperConfig
 import com.example.bluemez.data.PeerEntity
 import com.example.bluemez.data.TrustStatus
-import com.example.bluemez.ui.components.CircularLedRing
+import com.example.bluemez.ui.components.ChatWallpaperPickerDialog
 import com.example.bluemez.ui.components.LedStatusPill
+import com.example.bluemez.ui.components.UserAvatar
+import com.example.bluemez.ui.components.cleanLocalImagePath
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.ElectricBlue
@@ -75,10 +85,32 @@ fun PeerProfileScreen(
     onRevokeTrust: () -> Unit,
     onToggleFriend: (Boolean) -> Unit,
     onReconnect: (String) -> Unit,
-    onRemoveFriend: () -> Unit
+    onRemoveFriend: () -> Unit,
+    peerAvatarPath: String? = null,
+    wallpaperConfig: ChatWallpaperConfig = ChatWallpaperConfig(),
+    onSetPeerAvatar: (Uri) -> Unit = {},
+    onRemovePeerAvatar: () -> Unit = {},
+    onViewAvatar: (MediaViewerTarget) -> Unit = {},
+    onStartVoiceCall: () -> Unit = {},
+    onSelectWallpaperPreset: (String) -> Unit = {},
+    onSetWallpaperPhoto: (Uri) -> Unit = {},
+    onUpdateWallpaperDim: (Float) -> Unit = {},
+    onResetWallpaper: () -> Unit = {}
 ) {
     var nameDraft by remember(peer?.customName, peer?.deviceName) {
         mutableStateOf(peer?.customName ?: peer?.deviceName ?: "")
+    }
+    var showWallpaperDialog by remember { mutableStateOf(false) }
+
+    val peerAvatarPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onSetPeerAvatar(uri)
+    }
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onSetWallpaperPhoto(uri)
     }
 
     Scaffold(
@@ -142,19 +174,30 @@ fun PeerProfileScreen(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularLedRing(
-                                size = 84.dp,
-                                ringWidth = 2.4.dp,
-                                accentColor = trustColor,
+                            UserAvatar(
+                                avatarPath = peerAvatarPath,
+                                fallbackText = peer.displayTitle,
+                                size = 92.dp,
+                                ringWidth = 2.6.dp,
+                                ringColor = trustColor,
                                 secondaryAccent = ElectricBlue,
                                 isActive = peer.trustStatus == TrustStatus.TRUSTED,
-                                coreColor = MaterialTheme.colorScheme.surfaceContainer
-                            ) {
-                                Text(
-                                    text = peer.displayTitle.take(2).uppercase(),
-                                    style = MaterialTheme.typography.headlineSmall
-                                )
-                            }
+                                onClick = {
+                                    val clean = cleanLocalImagePath(peerAvatarPath)
+                                    if (clean != null) {
+                                        onViewAvatar(
+                                            MediaViewerTarget(
+                                                filePath = clean,
+                                                fileName = "${peer.displayTitle} Photo",
+                                                mimeType = "image/jpeg",
+                                                isVideo = false
+                                            )
+                                        )
+                                    } else {
+                                        peerAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    }
+                                }
+                            )
                             Text(peer.displayTitle, style = MaterialTheme.typography.headlineSmall)
                             Text(
                                 text = "ID ${peer.peerId.take(16)}",
@@ -162,6 +205,51 @@ fun PeerProfileScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             LedStatusPill(label = peer.trustStatus.name, color = trustColor)
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        peerAvatarPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    shape = CircleShape
+                                ) {
+                                    Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (peerAvatarPath.isNullOrBlank()) "Set Photo" else "Change Photo")
+                                }
+                                if (!peerAvatarPath.isNullOrBlank()) {
+                                    OutlinedButton(onClick = onRemovePeerAvatar, shape = CircleShape) {
+                                        Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Remove")
+                                    }
+                                }
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilledTonalButton(
+                                    onClick = onStartVoiceCall,
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Call, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Voice Call")
+                                }
+                                FilledTonalButton(
+                                    onClick = { showWallpaperDialog = true },
+                                    shape = CircleShape,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Default.Wallpaper, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Wallpaper")
+                                }
+                            }
                         }
                     }
                 }
@@ -278,6 +366,19 @@ fun PeerProfileScreen(
                 }
             }
         }
+    }
+
+    if (showWallpaperDialog) {
+        ChatWallpaperPickerDialog(
+            currentConfig = wallpaperConfig,
+            onSelectPreset = onSelectWallpaperPreset,
+            onPickCustomPhoto = {
+                wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onDimChanged = onUpdateWallpaperDim,
+            onResetDefault = onResetWallpaper,
+            onDismiss = { showWallpaperDialog = false }
+        )
     }
 }
 

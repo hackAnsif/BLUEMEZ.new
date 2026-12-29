@@ -149,6 +149,7 @@ class FileTransferEngine(
         val maxAllowedBytes = when (category) {
             FileValidation.MediaCategory.IMAGE -> settings.maxImageSizeMb
             FileValidation.MediaCategory.VIDEO -> settings.maxVideoSizeMb
+            FileValidation.MediaCategory.AUDIO -> 25
             FileValidation.MediaCategory.DOCUMENT -> settings.maxDocumentSizeMb
         }.toLong() * 1024L * 1024L
 
@@ -272,6 +273,7 @@ class FileTransferEngine(
         )
         fileTransferDao.upsertTransfer(transferEntity)
 
+        val orderedTs = meshRouter.nextMonotonicTimestamp(peerId)
         // Create chat attachment message immediately in SENDING state
         messageDao.upsertMessage(
             MessageEntity(
@@ -287,7 +289,7 @@ class FileTransferEngine(
                 attachmentSize = actualSize,
                 status = MessageStatus.SENDING,
                 isOutgoing = true,
-                createdAt = now,
+                createdAt = orderedTs,
                 updatedAt = now,
                 isReadLocally = true
             )
@@ -306,6 +308,116 @@ class FileTransferEngine(
             transferId = transferId,
             recipientId = peerId,
             sourceFile = stagedFile,
+            sessionKey = sessionKey,
+            metadata = metadata,
+            job = job
+        )
+
+        Result.success(transferEntity)
+    }
+
+    /**
+     * Sends an already-created local file (such as a recorded voice message .m4a) over the
+     * existing ECDH + AES-256-GCM chunked Bluetooth transfer pipeline.
+     */
+    suspend fun sendLocalFileToPeer(
+        peerId: String,
+        localFile: File,
+        mimeType: String,
+        category: FileValidation.MediaCategory,
+        displayName: String = localFile.name,
+        bodyLabel: String? = null
+    ): Result<FileTransferEntity> = withContext(Dispatchers.IO) {
+        val peer = peerDao.getPeer(peerId)
+            ?: return@withContext Result.failure(IllegalArgumentException("Unknown peer"))
+        if (peer.trustStatus == TrustStatus.REVOKED || peer.trustStatus == TrustStatus.KEY_CHANGED) {
+            return@withContext Result.failure(IllegalStateException("Verify peer trust before sending files"))
+        }
+        if (!localFile.exists() || localFile.length() <= 0L) {
+            return@withContext Result.failure(IllegalArgumentException("Recorded file is empty"))
+        }
+
+        val transferId = UUID.randomUUID().toString()
+        val safeName = FileValidation.sanitizeFilename(displayName)
+        val actualSize = localFile.length()
+        val sha256Hex = computeFileSha256Hex(localFile)
+        val chunkSize = FileValidation.DEFAULT_CHUNK_SIZE_BYTES
+        val totalChunks = ((actualSize + chunkSize - 1) / chunkSize).toInt()
+        val recipientAgrPub = Base64.decode(peer.agreementPublicKeyBase64, Base64.NO_WRAP)
+
+        val (sessionKey, ephPub, keySig) = CryptoEngine.deriveTransferSessionKeySender(
+            senderIdentity = localIdentity,
+            recipientId = peerId,
+            recipientAgreementPubKey = recipientAgrPub,
+            transferId = transferId
+        )
+
+        val metadata = PayloadCodecs.TransferMetadataPayload(
+            transferId = transferId,
+            fileName = safeName,
+            mimeType = mimeType,
+            totalSize = actualSize,
+            chunkSize = chunkSize,
+            totalChunks = totalChunks,
+            sha256Hex = sha256Hex,
+            ephemeralPublicKey = ephPub,
+            keySignature = keySig
+        )
+
+        val now = System.currentTimeMillis()
+        val orderedTs = meshRouter.nextMonotonicTimestamp(peerId)
+        val transferEntity = FileTransferEntity(
+            transferId = transferId,
+            peerId = peerId,
+            direction = TransferDirection.OUTGOING,
+            fileName = safeName,
+            mimeType = mimeType,
+            totalSize = actualSize,
+            bytesTransferred = 0L,
+            chunkSize = chunkSize,
+            totalChunks = totalChunks,
+            verifiedChunks = 0,
+            sha256Hex = sha256Hex,
+            localFilePath = localFile.absolutePath,
+            status = TransferStatus.TRANSFERRING,
+            createdAt = now,
+            updatedAt = now
+        )
+        fileTransferDao.upsertTransfer(transferEntity)
+
+        messageDao.upsertMessage(
+            MessageEntity(
+                messageId = "att-$transferId",
+                conversationPeerId = peerId,
+                senderId = localIdentity.peerId,
+                recipientId = peerId,
+                body = bodyLabel ?: "${category.name.lowercase().replaceFirstChar { it.uppercase() }}: $safeName",
+                attachmentTransferId = transferId,
+                attachmentType = category.name,
+                attachmentName = safeName,
+                attachmentPath = localFile.absolutePath,
+                attachmentSize = actualSize,
+                status = MessageStatus.SENDING,
+                isOutgoing = true,
+                createdAt = orderedTs,
+                updatedAt = now,
+                isReadLocally = true
+            )
+        )
+
+        val job = scope.launch {
+            streamOutgoingChunks(
+                peerId = peerId,
+                sourceFile = localFile,
+                sessionKey = sessionKey,
+                metadata = metadata,
+                startFromChunk = 0
+            )
+        }
+        outgoingSessions[transferId] = OutgoingSession(
+            transferId = transferId,
+            recipientId = peerId,
+            sourceFile = localFile,
             sessionKey = sessionKey,
             metadata = metadata,
             job = job

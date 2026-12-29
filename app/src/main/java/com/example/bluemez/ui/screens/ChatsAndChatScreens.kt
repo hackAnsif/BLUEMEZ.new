@@ -1,13 +1,15 @@
 package com.example.bluemez.ui.screens
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -50,16 +52,22 @@ import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -72,6 +80,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -105,6 +115,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import coil.compose.AsyncImage
+import com.example.bluemez.audio.VoicePlaybackState
+import com.example.bluemez.audio.VoiceRecordingState
+import com.example.bluemez.data.ChatWallpaperConfig
 import com.example.bluemez.data.ConversationSummaryRow
 import com.example.bluemez.data.FileTransferEntity
 import com.example.bluemez.data.MessageEntity
@@ -113,8 +126,11 @@ import com.example.bluemez.data.PeerConnectivityStatus
 import com.example.bluemez.data.PeerEntity
 import com.example.bluemez.data.TransferStatus
 import com.example.bluemez.data.TrustStatus
+import com.example.bluemez.ui.components.ChatWallpaperLayer
+import com.example.bluemez.ui.components.ChatWallpaperPickerDialog
 import com.example.bluemez.ui.components.CircularLedRing
 import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.UserAvatar
 import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.ElectricBlue
@@ -131,6 +147,7 @@ import kotlin.math.sin
 fun ChatsScreen(
     peers: List<PeerEntity>,
     summaries: List<ConversationSummaryRow>,
+    peerAvatarPaths: Map<String, String> = emptyMap(),
     onOpenChat: (String) -> Unit,
     onOpenDiscovery: () -> Unit,
     onOpenPeerProfile: (String) -> Unit
@@ -227,6 +244,7 @@ fun ChatsScreen(
                 items(filteredPeers, key = { it.peerId }) { peer ->
                     PeerChatListItem(
                         peer = peer,
+                        peerAvatarPath = peerAvatarPaths[peer.peerId],
                         summary = summaryByPeer[peer.peerId],
                         onOpenChat = { onOpenChat(peer.peerId) },
                         onOpenProfile = { onOpenPeerProfile(peer.peerId) }
@@ -240,6 +258,7 @@ fun ChatsScreen(
 @Composable
 private fun PeerChatListItem(
     peer: PeerEntity,
+    peerAvatarPath: String?,
     summary: ConversationSummaryRow?,
     onOpenChat: () -> Unit,
     onOpenProfile: () -> Unit
@@ -273,23 +292,17 @@ private fun PeerChatListItem(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            CircularLedRing(
+            UserAvatar(
+                avatarPath = peerAvatarPath,
+                fallbackText = peer.displayTitle,
                 size = 52.dp,
                 ringWidth = 1.8.dp,
-                accentColor = ringColor,
+                ringColor = ringColor,
                 secondaryAccent = ElectricBlue,
                 isActive = isLive,
                 showSoftGlow = isLive,
-                coreColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 onClick = onOpenProfile
-            ) {
-                Text(
-                    text = peer.displayTitle.take(2).uppercase(),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+            )
 
             Column(
                 modifier = Modifier.weight(1f),
@@ -370,7 +383,24 @@ fun ChatScreen(
     onReactMessage: (String, String) -> Unit,
     onSendMediaUri: (Uri) -> Unit,
     onCancelTransfer: (String) -> Unit,
-    onRetryTransfer: (String) -> Unit
+    onRetryTransfer: (String) -> Unit,
+    peerAvatarPath: String? = null,
+    wallpaperConfig: ChatWallpaperConfig = ChatWallpaperConfig(),
+    voiceRecordingState: VoiceRecordingState = VoiceRecordingState(),
+    voicePlaybackState: VoicePlaybackState = VoicePlaybackState(),
+    onStartVoiceCall: () -> Unit = {},
+    onStartVoiceRecording: () -> Unit = {},
+    onStopAndSendVoiceRecording: () -> Unit = {},
+    onCancelVoiceRecording: () -> Unit = {},
+    onToggleVoicePlayback: (String, String) -> Unit = { _, _ -> },
+    onSeekVoicePlayback: (String, Float) -> Unit = { _, _ -> },
+    formatVoiceDuration: (Long) -> String = { ms -> "%d:%02d".format((ms / 1000L) / 60L, (ms / 1000L) % 60L) },
+    onOpenMediaViewer: (MediaViewerTarget) -> Unit = {},
+    onSelectWallpaperPreset: (String) -> Unit = {},
+    onSetWallpaperPhoto: (Uri) -> Unit = {},
+    onUpdateWallpaperDim: (Float) -> Unit = {},
+    onResetWallpaper: () -> Unit = {},
+    onUiNotice: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -380,15 +410,47 @@ fun ChatScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showAttachMenu by remember { mutableStateOf(false) }
     var showStatusLegend by remember { mutableStateOf(false) }
+    var showWallpaperDialog by remember { mutableStateOf(false) }
+    var pendingMicAction by remember { mutableStateOf<String?>(null) } // "record" or "call"
     var replyTarget by remember { mutableStateOf<MessageEntity?>(null) }
     var selectedMessage by remember { mutableStateOf<MessageEntity?>(null) }
 
     val listState = rememberLazyListState()
 
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val action = pendingMicAction
+        pendingMicAction = null
+        if (granted) {
+            when (action) {
+                "record" -> onStartVoiceRecording()
+                "call" -> onStartVoiceCall()
+            }
+        } else {
+            onUiNotice("Microphone permission is required for voice messages and calls")
+        }
+    }
+
+    fun runWithMicPermission(action: String, block: () -> Unit) {
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) block()
+        else {
+            pendingMicAction = action
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        }
+    }
+
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) onSendMediaUri(uri)
+    }
+
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) onSetWallpaperPhoto(uri)
     }
 
     val documentPicker = rememberLauncherForActivityResult(
@@ -488,21 +550,16 @@ fun ChatScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        CircularLedRing(
+                        UserAvatar(
+                            avatarPath = peerAvatarPath,
+                            fallbackText = peer?.displayTitle ?: peerId,
                             size = 40.dp,
                             ringWidth = 1.6.dp,
-                            accentColor = ringColor,
+                            ringColor = ringColor,
                             secondaryAccent = ElectricBlue,
                             isActive = isLive,
-                            showSoftGlow = isLive,
-                            coreColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                        ) {
-                            Text(
-                                text = (peer?.displayTitle ?: peerId).take(2).uppercase(),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
+                            showSoftGlow = isLive
+                        )
                         Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = peer?.displayTitle ?: "Peer ${peerId.take(8)}",
@@ -526,11 +583,30 @@ fun ChatScreen(
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { runWithMicPermission("call") { onStartVoiceCall() } },
+                        modifier = Modifier.testTag("voice_call_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Call,
+                            contentDescription = "Start Bluetooth voice call",
+                            tint = if (peer?.connectivityStatus == PeerConnectivityStatus.DIRECTLY_CONNECTED) VerifiedEmerald
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Box {
                         IconButton(onClick = { showMenu = true }) {
                             Icon(Icons.Default.MoreVert, contentDescription = "Conversation options")
                         }
                         DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Chat Wallpaper") },
+                                leadingIcon = { Icon(Icons.Default.Wallpaper, contentDescription = null) },
+                                onClick = {
+                                    showMenu = false
+                                    showWallpaperDialog = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text(if (showSearch) "Hide Search" else "Search Messages") },
                                 onClick = {
@@ -632,77 +708,90 @@ fun ChatScreen(
                 }
             }
 
-            // Messages area or sleek Circular LED empty hub
-            if (visibleMessages.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        modifier = Modifier.padding(24.dp)
+            // Messages area wrapped in custom per-conversation wallpaper layer
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                ChatWallpaperLayer(config = wallpaperConfig)
+
+                if (visibleMessages.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        CircularLedRing(
-                            size = 112.dp,
-                            ringWidth = 2.5.dp,
-                            accentColor = ringColor,
-                            secondaryAccent = ElectricBlue,
-                            isActive = true,
-                            coreColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            modifier = Modifier.padding(24.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Lock,
-                                contentDescription = "End-to-end encrypted link",
-                                tint = ringColor,
-                                modifier = Modifier.size(34.dp)
+                            CircularLedRing(
+                                size = 112.dp,
+                                ringWidth = 2.5.dp,
+                                accentColor = ringColor,
+                                secondaryAccent = ElectricBlue,
+                                isActive = true,
+                                coreColor = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.88f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Lock,
+                                    contentDescription = "End-to-end encrypted link",
+                                    tint = ringColor,
+                                    modifier = Modifier.size(34.dp)
+                                )
+                            }
+                            Text(
+                                text = if (showSearch && searchQuery.isNotBlank()) "No matching messages"
+                                else "Encrypted Offline Channel",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            Text(
+                                text = if (isLive) "Connected and ready. Messages stay on-device and end-to-end encrypted."
+                                else "Messages will encrypt and queue until a mesh route becomes available.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.78f),
+                                textAlign = TextAlign.Center
                             )
                         }
-                        Text(
-                            text = if (showSearch && searchQuery.isNotBlank()) "No matching messages"
-                            else "Encrypted Offline Channel",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = if (isLive) "Connected and ready. Messages stay on-device and end-to-end encrypted."
-                            else "Messages will encrypt and queue until a mesh route becomes available.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
                     }
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    items(
-                        items = visibleMessages,
-                        key = { it.messageId },
-                        contentType = { it.attachmentType ?: "TEXT" }
-                    ) { msg ->
-                        val transfer = msg.attachmentTransferId?.let { transfersById[it] }
-                        val thumbFile = msg.attachmentTransferId?.let { thumbnailFor(it) }
-                        ChatMessageBubble(
-                            message = msg,
-                            transfer = transfer,
-                            thumbnailFile = thumbFile,
-                            ledRotation = ledRotation,
-                            ledPulse = ledPulse,
-                            timeFormat = timeFormat,
-                            onLongClickOrTap = { selectedMessage = msg },
-                            onRetry = { onRetryMessage(msg.messageId) },
-                            onCancelTransfer = { tid -> onCancelTransfer(tid) },
-                            onRetryTransfer = { tid -> onRetryTransfer(tid) },
-                            onOpenAttachment = { path -> openLocalAttachment(context, path) }
-                        )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(
+                            items = visibleMessages,
+                            key = { it.messageId },
+                            contentType = { it.attachmentType ?: "TEXT" }
+                        ) { msg ->
+                            val transfer = msg.attachmentTransferId?.let { transfersById[it] }
+                            val thumbFile = msg.attachmentTransferId?.let { thumbnailFor(it) }
+                            ChatMessageBubble(
+                                message = msg,
+                                transfer = transfer,
+                                thumbnailFile = thumbFile,
+                                voicePlaybackState = voicePlaybackState,
+                                ledRotation = ledRotation,
+                                ledPulse = ledPulse,
+                                timeFormat = timeFormat,
+                                formatVoiceDuration = formatVoiceDuration,
+                                onLongClickOrTap = { selectedMessage = msg },
+                                onRetry = { onRetryMessage(msg.messageId) },
+                                onCancelTransfer = { tid -> onCancelTransfer(tid) },
+                                onRetryTransfer = { tid -> onRetryTransfer(tid) },
+                                onToggleVoicePlay = { path -> onToggleVoicePlayback(msg.messageId, path) },
+                                onSeekVoice = { fraction -> onSeekVoicePlayback(msg.messageId, fraction) },
+                                onOpenMediaViewer = onOpenMediaViewer,
+                                onOpenDocument = { path, name, mime ->
+                                    val ok = openLocalFileExternally(context, path, name, mime)
+                                    if (!ok) onUiNotice("No compatible app found to open ${name ?: "file"}")
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -743,111 +832,232 @@ fun ChatScreen(
                 }
             }
 
-            // Sleek Rounded Message Composer with single Attach button & Circular LED Send Ring
+            // Sleek Rounded Message Composer with WhatsApp-style Voice Recording Bar & Circular LED Ring
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .padding(horizontal = 8.dp, vertical = 8.dp)
-                        .fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box {
+                if (voiceRecordingState.isRecording) {
+                    Row(
+                        modifier = Modifier
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         IconButton(
-                            onClick = { showAttachMenu = true },
-                            modifier = Modifier.testTag("attach_media_button")
+                            onClick = onCancelVoiceRecording,
+                            modifier = Modifier.testTag("cancel_voice_recording_button")
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier.size(36.dp)
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Cancel voice recording",
+                                tint = LedRingRed
+                            )
+                        }
+
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        Icons.Default.Add,
-                                        contentDescription = "Attach media or file",
-                                        tint = MaterialTheme.colorScheme.secondary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(LedRingRed.copy(alpha = (0.45f + 0.55f * ledPulse).coerceIn(0f, 1f)))
+                                )
+                                Text(
+                                    text = formatVoiceDuration(voiceRecordingState.elapsedMs),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)
+                                ) {
+                                    val bars = if (voiceRecordingState.amplitudesHistory.isEmpty()) {
+                                        List(14) { 0.14f }
+                                    } else {
+                                        voiceRecordingState.amplitudesHistory.takeLast(18)
+                                    }
+                                    bars.forEach { amp ->
+                                        Box(
+                                            modifier = Modifier
+                                                .width(3.dp)
+                                                .height((6f + amp * 22f).dp)
+                                                .clip(CircleShape)
+                                                .background(CyanAccent.copy(alpha = 0.85f))
+                                        )
+                                    }
                                 }
                             }
                         }
-                        DropdownMenu(
-                            expanded = showAttachMenu,
-                            onDismissRequest = { showAttachMenu = false }
+
+                        CircularLedRing(
+                            size = 48.dp,
+                            ringWidth = 1.8.dp,
+                            accentColor = VerifiedEmerald,
+                            secondaryAccent = CyanAccent,
+                            isActive = true,
+                            showSoftGlow = true,
+                            coreColor = VerifiedEmerald.copy(alpha = 0.22f),
+                            modifier = Modifier.testTag("send_voice_recording_button"),
+                            onClick = onStopAndSendVoiceRecording
                         ) {
-                            DropdownMenuItem(
-                                text = { Text("Photo or Video") },
-                                leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
-                                onClick = {
-                                    showAttachMenu = false
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
-                                    )
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Document / File") },
-                                leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
-                                onClick = {
-                                    showAttachMenu = false
-                                    documentPicker.launch(
-                                        arrayOf("application/pdf", "text/plain", "application/zip", "application/*")
-                                    )
-                                }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Send,
+                                contentDescription = "Send voice message",
+                                tint = VerifiedEmerald,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
-
-                    OutlinedTextField(
-                        value = draft,
-                        onValueChange = { draft = it },
-                        placeholder = { Text("Message (EN / മലയാളം)...") },
-                        maxLines = 4,
-                        shape = RoundedCornerShape(26.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
-                            focusedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
-                        ),
+                } else {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("chat_message_input")
-                    )
-
-                    val canSend = draft.isNotBlank()
-                    CircularLedRing(
-                        size = 48.dp,
-                        ringWidth = 1.6.dp,
-                        accentColor = if (canSend) CyanAccent else MaterialTheme.colorScheme.outline,
-                        secondaryAccent = ElectricBlue,
-                        isActive = canSend,
-                        showSoftGlow = canSend,
-                        coreColor = if (canSend) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.testTag("send_message_button"),
-                        onClick = if (canSend) {
-                            {
-                                val r = replyTarget
-                                onSendMessage(draft, r?.messageId, r?.body?.take(60))
-                                draft = ""
-                                replyTarget = null
-                            }
-                        } else null
+                            .padding(horizontal = 8.dp, vertical = 8.dp)
+                            .fillMaxWidth(),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.Send,
-                            contentDescription = "Send",
-                            tint = if (canSend) CyanAccent else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
+                        Box {
+                            IconButton(
+                                onClick = { showAttachMenu = true },
+                                modifier = Modifier.testTag("attach_media_button")
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Default.Add,
+                                            contentDescription = "Attach media or file",
+                                            tint = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            DropdownMenu(
+                                expanded = showAttachMenu,
+                                onDismissRequest = { showAttachMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Photo or Video") },
+                                    leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
+                                        )
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Document / File") },
+                                    leadingIcon = { Icon(Icons.Default.AttachFile, contentDescription = null) },
+                                    onClick = {
+                                        showAttachMenu = false
+                                        documentPicker.launch(
+                                            arrayOf("application/pdf", "text/plain", "application/zip", "application/*")
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = draft,
+                            onValueChange = { draft = it },
+                            placeholder = { Text("Message (EN / മലയാളം)...") },
+                            maxLines = 4,
+                            shape = RoundedCornerShape(26.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                                focusedBorderColor = MaterialTheme.colorScheme.secondary.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("chat_message_input")
                         )
+
+                        val canSend = draft.isNotBlank()
+                        if (canSend) {
+                            CircularLedRing(
+                                size = 48.dp,
+                                ringWidth = 1.6.dp,
+                                accentColor = CyanAccent,
+                                secondaryAccent = ElectricBlue,
+                                isActive = true,
+                                showSoftGlow = true,
+                                coreColor = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.testTag("send_message_button"),
+                                onClick = {
+                                    val r = replyTarget
+                                    onSendMessage(draft, r?.messageId, r?.body?.take(60))
+                                    draft = ""
+                                    replyTarget = null
+                                }
+                            ) {
+                                Icon(
+                                    Icons.AutoMirrored.Filled.Send,
+                                    contentDescription = "Send",
+                                    tint = CyanAccent,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        } else {
+                            CircularLedRing(
+                                size = 48.dp,
+                                ringWidth = 1.6.dp,
+                                accentColor = CyanAccent,
+                                secondaryAccent = VerifiedEmerald,
+                                isActive = false,
+                                showSoftGlow = false,
+                                coreColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                modifier = Modifier.testTag("voice_record_button"),
+                                onClick = {
+                                    runWithMicPermission("record") { onStartVoiceRecording() }
+                                }
+                            ) {
+                                Icon(
+                                    Icons.Default.Mic,
+                                    contentDescription = "Record voice message",
+                                    tint = CyanAccent,
+                                    modifier = Modifier.size(21.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (showWallpaperDialog) {
+        ChatWallpaperPickerDialog(
+            currentConfig = wallpaperConfig,
+            onSelectPreset = onSelectWallpaperPreset,
+            onPickCustomPhoto = {
+                wallpaperPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            },
+            onDimChanged = onUpdateWallpaperDim,
+            onResetDefault = onResetWallpaper,
+            onDismiss = { showWallpaperDialog = false }
+        )
     }
 
     if (selectedMessage != null) {
@@ -940,14 +1150,19 @@ private fun ChatMessageBubble(
     message: MessageEntity,
     transfer: FileTransferEntity?,
     thumbnailFile: File?,
+    voicePlaybackState: VoicePlaybackState,
     ledRotation: Float,
     ledPulse: Float,
     timeFormat: SimpleDateFormat,
+    formatVoiceDuration: (Long) -> String,
     onLongClickOrTap: () -> Unit,
     onRetry: () -> Unit,
     onCancelTransfer: (String) -> Unit,
     onRetryTransfer: (String) -> Unit,
-    onOpenAttachment: (String) -> Unit
+    onToggleVoicePlay: (String) -> Unit,
+    onSeekVoice: (Float) -> Unit,
+    onOpenMediaViewer: (MediaViewerTarget) -> Unit,
+    onOpenDocument: (String, String?, String?) -> Unit
 ) {
     // Strict WhatsApp-style alignment: my outgoing messages right, incoming messages left
     val alignment = if (message.isOutgoing) Alignment.End else Alignment.Start
@@ -1048,9 +1263,10 @@ private fun ChatMessageBubble(
                 }
 
                 if (!message.attachmentPath.isNullOrBlank() || thumbnailFile?.exists() == true) {
-                    val fullFile = message.attachmentPath?.let { File(it) }
-                    val isTransferring = transfer != null && transfer.status == TransferStatus.TRANSFERRING
-                    val isFailed = transfer != null && (transfer.status == TransferStatus.FAILED || transfer.status == TransferStatus.CANCELLED)
+                    val fullFile = message.attachmentPath?.let { File(it.substringBefore('?')) }
+                    val activeTransfer = transfer
+                    val isTransferring = activeTransfer?.status == TransferStatus.TRANSFERRING
+                    val isFailed = activeTransfer != null && (activeTransfer.status == TransferStatus.FAILED || activeTransfer.status == TransferStatus.CANCELLED)
 
                     // Show lightweight preview thumbnail immediately during transfer, full image when ready
                     val previewModel: File? = when {
@@ -1060,109 +1276,290 @@ private fun ChatMessageBubble(
                         else -> null
                     }
 
-                    if (message.attachmentType == "IMAGE" && previewModel != null) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .clickable {
-                                    if (!isTransferring && fullFile?.exists() == true) {
-                                        onOpenAttachment(fullFile.absolutePath)
-                                    }
-                                }
-                        ) {
-                            AsyncImage(
-                                model = previewModel,
-                                contentDescription = message.attachmentName ?: "Image attachment",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                            if (isTransferring && transfer != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black.copy(alpha = 0.48f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            progress = { (transfer.progressPercent / 100f).coerceIn(0f, 1f) },
-                                            color = CyanAccent,
-                                            trackColor = Color.White.copy(alpha = 0.25f),
-                                            strokeWidth = 3.dp,
-                                            modifier = Modifier.size(44.dp)
-                                        )
-                                        Text(
-                                            text = "${transfer.progressPercent}% • ${transfer.speedBytesPerSec / 1024L} KB/s",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White
-                                        )
-                                        TextButton(
-                                            onClick = { onCancelTransfer(transfer.transferId) }
-                                        ) {
-                                            Text("Cancel", color = CyanAccent)
+                    when {
+                        message.attachmentType == "IMAGE" && previewModel != null -> {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable {
+                                        if (!isTransferring && fullFile?.exists() == true) {
+                                            onOpenMediaViewer(
+                                                MediaViewerTarget(
+                                                    filePath = fullFile.absolutePath,
+                                                    fileName = message.attachmentName ?: fullFile.name,
+                                                    mimeType = activeTransfer?.mimeType ?: "image/jpeg",
+                                                    isVideo = false,
+                                                    fileSize = message.attachmentSize
+                                                )
+                                            )
                                         }
                                     }
-                                }
-                            } else if (isFailed && transfer != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .background(Color.Black.copy(alpha = 0.52f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    TextButton(onClick = { onRetryTransfer(transfer.transferId) }) {
-                                        Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White)
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Retry Transfer", color = Color.White)
+                            ) {
+                                AsyncImage(
+                                    model = previewModel,
+                                    contentDescription = message.attachmentName ?: "Image attachment",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                                if (isTransferring && activeTransfer != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.48f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            CircularProgressIndicator(
+                                                progress = { (activeTransfer.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                color = CyanAccent,
+                                                trackColor = Color.White.copy(alpha = 0.25f),
+                                                strokeWidth = 3.dp,
+                                                modifier = Modifier.size(44.dp)
+                                            )
+                                            Text(
+                                                text = "${activeTransfer.progressPercent}% • ${activeTransfer.speedBytesPerSec / 1024L} KB/s",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color.White
+                                            )
+                                            TextButton(
+                                                onClick = { onCancelTransfer(activeTransfer.transferId) }
+                                            ) {
+                                                Text("Cancel", color = CyanAccent)
+                                            }
+                                        }
+                                    }
+                                } else if (isFailed && activeTransfer != null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .background(Color.Black.copy(alpha = 0.52f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        TextButton(onClick = { onRetryTransfer(activeTransfer.transferId) }) {
+                                            Icon(Icons.Default.Refresh, contentDescription = null, tint = Color.White)
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Retry Transfer", color = Color.White)
+                                        }
                                     }
                                 }
                             }
                         }
-                    } else if (fullFile?.exists() == true) {
-                        Surface(
-                            color = Color.Black.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.clickable { onOpenAttachment(fullFile.absolutePath) }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Default.Description, contentDescription = null)
-                                Column(modifier = Modifier.weight(1f, fill = false)) {
-                                    Text(
-                                        text = message.attachmentName ?: "Attachment",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    val statusHint = if (isTransferring && transfer != null) {
-                                        "${transfer.progressPercent}% sending..."
-                                    } else {
-                                        "${(message.attachmentSize / 1024).coerceAtLeast(1)} KB • Tap to open"
+
+                        message.attachmentType == "VIDEO" && fullFile?.exists() == true -> {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.26f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        if (!isTransferring) {
+                                            onOpenMediaViewer(
+                                                MediaViewerTarget(
+                                                    filePath = fullFile.absolutePath,
+                                                    fileName = message.attachmentName ?: fullFile.name,
+                                                    mimeType = activeTransfer?.mimeType ?: "video/mp4",
+                                                    isVideo = true,
+                                                    fileSize = message.attachmentSize
+                                                )
+                                            )
+                                        }
                                     }
-                                    Text(
-                                        text = statusHint,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = CircleShape,
+                                        color = CyanAccent.copy(alpha = 0.22f),
+                                        modifier = Modifier.size(48.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (isTransferring && activeTransfer != null) {
+                                                CircularProgressIndicator(
+                                                    progress = { (activeTransfer.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                    color = CyanAccent,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(30.dp)
+                                                )
+                                            } else {
+                                                Icon(
+                                                    Icons.Default.PlayArrow,
+                                                    contentDescription = "Play video",
+                                                    tint = CyanAccent,
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Icon(Icons.Default.Videocam, contentDescription = null, tint = textColor.copy(alpha = 0.8f), modifier = Modifier.size(14.dp))
+                                            Text(
+                                                text = message.attachmentName ?: "Video",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = textColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Text(
+                                            text = if (isTransferring && activeTransfer != null) "${activeTransfer.progressPercent}% transferring..."
+                                            else "${formatFileSizeLabel(message.attachmentSize)} • Tap to play",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = textColor.copy(alpha = 0.72f)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        message.attachmentType == "AUDIO" && fullFile?.exists() == true -> {
+                            val isThisActive = voicePlaybackState.activeMessageId == message.messageId
+                            val isPlaying = isThisActive && voicePlaybackState.isPlaying
+                            val progress = if (isThisActive && voicePlaybackState.durationMs > 0) {
+                                (voicePlaybackState.positionMs.toFloat() / voicePlaybackState.durationMs.toFloat()).coerceIn(0f, 1f)
+                            } else 0f
+
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    IconButton(
+                                        onClick = { onToggleVoicePlay(fullFile.absolutePath) },
+                                        modifier = Modifier.testTag("voice_play_button_${message.messageId.take(6)}")
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = if (isPlaying) VerifiedEmerald else CyanAccent.copy(alpha = 0.24f),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                if (isTransferring && activeTransfer != null) {
+                                                    CircularProgressIndicator(
+                                                        progress = { (activeTransfer.progressPercent / 100f).coerceIn(0f, 1f) },
+                                                        color = CyanAccent,
+                                                        strokeWidth = 2.5.dp,
+                                                        modifier = Modifier.size(24.dp)
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                                        contentDescription = if (isPlaying) "Pause voice message" else "Play voice message",
+                                                        tint = if (isPlaying) Color(0xFF04140B) else CyanAccent,
+                                                        modifier = Modifier.size(22.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Slider(
+                                            value = progress,
+                                            onValueChange = { frac ->
+                                                if (isThisActive) onSeekVoice(frac)
+                                            },
+                                            colors = SliderDefaults.colors(
+                                                thumbColor = CyanAccent,
+                                                activeTrackColor = CyanAccent,
+                                                inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+                                            ),
+                                            modifier = Modifier.height(28.dp)
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = if (isThisActive) formatVoiceDuration(voicePlaybackState.positionMs.toLong())
+                                                else "Voice message",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = textColor.copy(alpha = 0.78f)
+                                            )
+                                            Text(
+                                                text = when {
+                                                    isTransferring && activeTransfer != null -> "${activeTransfer.progressPercent}%"
+                                                    isThisActive -> formatVoiceDuration(voicePlaybackState.durationMs.toLong())
+                                                    else -> formatFileSizeLabel(message.attachmentSize)
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = textColor.copy(alpha = 0.72f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        fullFile?.exists() == true -> {
+                            Surface(
+                                color = Color.Black.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onOpenDocument(
+                                            fullFile.absolutePath,
+                                            message.attachmentName ?: fullFile.name,
+                                            activeTransfer?.mimeType
+                                        )
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(Icons.Default.Description, contentDescription = null, tint = CyanAccent)
+                                    Column(modifier = Modifier.weight(1f, fill = false)) {
+                                        Text(
+                                            text = message.attachmentName ?: "Attachment",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = textColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        val statusHint = if (isTransferring && activeTransfer != null) {
+                                            "${activeTransfer.progressPercent}% sending..."
+                                        } else {
+                                            "${formatFileSizeLabel(message.attachmentSize)} • Tap to open"
+                                        }
+                                        Text(
+                                            text = statusHint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = textColor.copy(alpha = 0.75f)
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                if (message.attachmentType != "IMAGE" || message.body.isNotBlank()) {
-                    Text(
-                        text = message.body,
-                        style = if (message.attachmentType == "IMAGE") MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
-                        color = if (message.attachmentType == "IMAGE") textColor.copy(alpha = 0.85f) else textColor
-                    )
+                if ((message.attachmentType != "IMAGE" && message.attachmentType != "AUDIO" && message.attachmentType != "VIDEO") || message.body.isNotBlank()) {
+                    val hideRedundantLabel = message.attachmentType == "AUDIO" && message.body.startsWith("Voice message") && voicePlaybackState.activeMessageId == message.messageId
+                    if (!hideRedundantLabel) {
+                        Text(
+                            text = message.body,
+                            style = if (message.attachmentType != null) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
+                            color = if (message.attachmentType != null) textColor.copy(alpha = 0.85f) else textColor
+                        )
+                    }
                 }
 
                 Row(
@@ -1221,18 +1618,4 @@ private fun statusColor(status: MessageStatus): Color = when (status) {
     MessageStatus.FORWARDED_TO_NEXT_HOP, MessageStatus.QUEUED_FOR_RELAY -> RelayAmber
     MessageStatus.FAILED -> MaterialTheme.colorScheme.error
     else -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
-private fun openLocalAttachment(context: Context, path: String) {
-    val file = File(path)
-    if (!file.exists()) return
-    runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val mime = context.contentResolver.getType(uri) ?: "*/*"
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mime)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        context.startActivity(intent)
-    }
 }

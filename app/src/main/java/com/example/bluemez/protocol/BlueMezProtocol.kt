@@ -60,7 +60,13 @@ enum class PacketType(val code: Byte) {
     TRANSFER_CANCEL(0x12),
     KEEPALIVE(0x13),
     ERROR_RESPONSE(0x14),
-    PEER_DISCONNECT(0x15);
+    PEER_DISCONNECT(0x15),
+    CALL_INVITE(0x16),
+    CALL_ACCEPT(0x17),
+    CALL_REJECT(0x18),
+    CALL_END(0x19),
+    CALL_AUDIO(0x1A),
+    AVATAR_UPDATE(0x1B);
 
     companion object {
         private val byCode = entries.associateBy { it.code }

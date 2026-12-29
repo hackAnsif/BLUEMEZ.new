@@ -50,6 +50,7 @@ import com.example.bluemez.mesh.RouteEntry
 import com.example.bluemez.ui.components.CircularLedRing
 import com.example.bluemez.ui.components.LedStatusPill
 import com.example.bluemez.ui.components.MinimalScreenHeader
+import com.example.bluemez.ui.components.UserAvatar
 import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.CyanAccent
 import com.example.ui.theme.ElectricBlue
@@ -107,11 +108,25 @@ fun HomeScreen(
                 title = "BlueMez",
                 subtitle = "${settings.displayName} • ${localPeerId.take(8)}",
                 trailing = {
-                    LedStatusPill(
-                        label = statusLabel,
-                        color = orbAccent,
-                        isPulsing = isMeshRunning
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LedStatusPill(
+                            label = statusLabel,
+                            color = orbAccent,
+                            isPulsing = isMeshRunning
+                        )
+                        UserAvatar(
+                            avatarPath = settings.selfAvatarPath,
+                            updatedAt = settings.selfAvatarUpdatedAt,
+                            fallbackText = settings.displayName.ifBlank { "BM" },
+                            size = 40.dp,
+                            ringWidth = 1.6.dp,
+                            ringColor = orbAccent,
+                            isActive = isMeshRunning
+                        )
+                    }
                 }
             )
         }
@@ -345,6 +360,7 @@ fun HomeScreen(
                 ConversationSummaryCard(
                     peerName = peer?.displayTitle ?: "Peer ${row.conversationPeerId.take(6)}",
                     peer = peer,
+                    peerAvatarPath = settings.peerAvatarPaths[row.conversationPeerId],
                     summary = row,
                     onClick = { onOpenChat(row.conversationPeerId) }
                 )
@@ -397,6 +413,7 @@ fun ConversationSummaryCard(
     peerName: String,
     peer: PeerEntity?,
     summary: ConversationSummaryRow,
+    peerAvatarPath: String? = null,
     onClick: () -> Unit
 ) {
     val (ringColor, isLive) = when (peer?.connectivityStatus) {
@@ -417,21 +434,16 @@ fun ConversationSummaryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            CircularLedRing(
+            UserAvatar(
+                avatarPath = peerAvatarPath,
+                fallbackText = peerName,
                 size = 46.dp,
                 ringWidth = 1.6.dp,
-                accentColor = ringColor,
+                ringColor = ringColor,
                 secondaryAccent = ElectricBlue,
                 isActive = isLive,
-                showSoftGlow = isLive,
-                coreColor = MaterialTheme.colorScheme.surfaceContainerHigh
-            ) {
-                Text(
-                    text = peerName.take(2).uppercase(),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-            }
+                showSoftGlow = isLive
+            )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = peerName,

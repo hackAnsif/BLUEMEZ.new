@@ -275,6 +275,78 @@ object PayloadCodecs {
         )
     }
 
+    data class CallSignalPayload(
+        val callId: String,
+        val callerName: String,
+        val sampleRate: Int = 16000,
+        val reason: String = "",
+        val ephemeralPublicKey: ByteArray = ByteArray(0),
+        val keySignature: ByteArray = ByteArray(0)
+    )
+
+    fun encodeCallSignal(p: CallSignalPayload): ByteArray = write { out ->
+        writeString(out, p.callId)
+        writeString(out, p.callerName)
+        out.writeInt(p.sampleRate)
+        writeString(out, p.reason)
+        writeBytes(out, p.ephemeralPublicKey)
+        writeBytes(out, p.keySignature)
+    }
+
+    fun decodeCallSignal(bytes: ByteArray): CallSignalPayload = read(bytes) { inp ->
+        CallSignalPayload(
+            callId = readString(inp),
+            callerName = readString(inp),
+            sampleRate = inp.readInt(),
+            reason = readString(inp),
+            ephemeralPublicKey = if (inp.available() > 0) readBytes(inp) else ByteArray(0),
+            keySignature = if (inp.available() > 0) readBytes(inp) else ByteArray(0)
+        )
+    }
+
+    data class CallAudioPayload(
+        val callId: String,
+        val sequence: Int,
+        val iv: ByteArray,
+        val encryptedFrame: ByteArray
+    )
+
+    fun encodeCallAudio(p: CallAudioPayload): ByteArray = write { out ->
+        writeString(out, p.callId)
+        out.writeInt(p.sequence)
+        writeBytes(out, p.iv)
+        writeBytes(out, p.encryptedFrame)
+    }
+
+    fun decodeCallAudio(bytes: ByteArray): CallAudioPayload = read(bytes) { inp ->
+        CallAudioPayload(
+            callId = readString(inp),
+            sequence = inp.readInt(),
+            iv = readBytes(inp),
+            encryptedFrame = readBytes(inp)
+        )
+    }
+
+    data class AvatarUpdatePayload(
+        val mimeType: String,
+        val avatarBytes: ByteArray,
+        val updatedAt: Long
+    )
+
+    fun encodeAvatarUpdate(p: AvatarUpdatePayload): ByteArray = write { out ->
+        writeString(out, p.mimeType)
+        writeBytes(out, p.avatarBytes)
+        out.writeLong(p.updatedAt)
+    }
+
+    fun decodeAvatarUpdate(bytes: ByteArray): AvatarUpdatePayload = read(bytes) { inp ->
+        AvatarUpdatePayload(
+            mimeType = readString(inp),
+            avatarBytes = readBytes(inp),
+            updatedAt = inp.readLong()
+        )
+    }
+
     private inline fun write(block: (DataOutputStream) -> Unit): ByteArray {
         val baos = ByteArrayOutputStream()
         val out = DataOutputStream(baos)

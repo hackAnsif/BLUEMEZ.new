@@ -22,6 +22,12 @@ enum class LanguagePreference(val label: String) {
     MALAYALAM("മലയാളം (Malayalam)")
 }
 
+data class ChatWallpaperConfig(
+    val presetId: String = "obsidian",
+    val customImagePath: String? = null,
+    val dimAlpha: Float = 0.45f
+)
+
 data class BlueMezSettings(
     val displayName: String = Build.MODEL.ifBlank { "BlueMez Node" },
     val themePreference: ThemePreference = ThemePreference.DARK,
@@ -36,7 +42,11 @@ data class BlueMezSettings(
     val autoReconnect: Boolean = true,
     val readReceiptsEnabled: Boolean = true,
     val notificationsEnabled: Boolean = true,
-    val requirePeerApproval: Boolean = true
+    val requirePeerApproval: Boolean = true,
+    val selfAvatarPath: String? = null,
+    val selfAvatarUpdatedAt: Long = 0L,
+    val peerAvatarPaths: Map<String, String> = emptyMap(),
+    val chatWallpapers: Map<String, ChatWallpaperConfig> = emptyMap()
 )
 
 class SettingsRepository(private val context: Context) {
@@ -56,6 +66,10 @@ class SettingsRepository(private val context: Context) {
         val READ_RECEIPTS = booleanPreferencesKey("read_receipts")
         val NOTIFICATIONS = booleanPreferencesKey("notifications")
         val REQUIRE_APPROVAL = booleanPreferencesKey("require_peer_approval")
+        val SELF_AVATAR_PATH = stringPreferencesKey("self_avatar_path")
+        val SELF_AVATAR_UPDATED_AT = stringPreferencesKey("self_avatar_updated_at")
+        val PEER_AVATARS_JSON = stringPreferencesKey("peer_avatars_json")
+        val CHAT_WALLPAPERS_JSON = stringPreferencesKey("chat_wallpapers_json")
     }
 
     val settingsFlow: Flow<BlueMezSettings> = context.blueMezDataStore.data.map { prefs ->
@@ -75,7 +89,11 @@ class SettingsRepository(private val context: Context) {
             autoReconnect = prefs[Keys.AUTO_RECONNECT] ?: true,
             readReceiptsEnabled = prefs[Keys.READ_RECEIPTS] ?: true,
             notificationsEnabled = prefs[Keys.NOTIFICATIONS] ?: true,
-            requirePeerApproval = prefs[Keys.REQUIRE_APPROVAL] ?: true
+            requirePeerApproval = prefs[Keys.REQUIRE_APPROVAL] ?: true,
+            selfAvatarPath = prefs[Keys.SELF_AVATAR_PATH]?.takeIf { it.isNotBlank() },
+            selfAvatarUpdatedAt = prefs[Keys.SELF_AVATAR_UPDATED_AT]?.toLongOrNull() ?: 0L,
+            peerAvatarPaths = decodeStringMap(prefs[Keys.PEER_AVATARS_JSON]),
+            chatWallpapers = decodeWallpapers(prefs[Keys.CHAT_WALLPAPERS_JSON])
         )
     }
 
@@ -133,7 +151,94 @@ class SettingsRepository(private val context: Context) {
         context.blueMezDataStore.edit { it[Keys.REQUIRE_APPROVAL] = enabled }
     }
 
+    suspend fun updateSelfAvatar(path: String?, updatedAt: Long = System.currentTimeMillis()) {
+        context.blueMezDataStore.edit {
+            if (path.isNullOrBlank()) {
+                it.remove(Keys.SELF_AVATAR_PATH)
+            } else {
+                it[Keys.SELF_AVATAR_PATH] = path
+            }
+            it[Keys.SELF_AVATAR_UPDATED_AT] = updatedAt.toString()
+        }
+    }
+
+    suspend fun updatePeerAvatar(peerId: String, path: String?) {
+        context.blueMezDataStore.edit { prefs ->
+            val current = decodeStringMap(prefs[Keys.PEER_AVATARS_JSON]).toMutableMap()
+            if (path.isNullOrBlank()) current.remove(peerId) else current[peerId] = path
+            prefs[Keys.PEER_AVATARS_JSON] = encodeStringMap(current)
+        }
+    }
+
+    suspend fun updateChatWallpaper(peerId: String, config: ChatWallpaperConfig?) {
+        context.blueMezDataStore.edit { prefs ->
+            val current = decodeWallpapers(prefs[Keys.CHAT_WALLPAPERS_JSON]).toMutableMap()
+            if (config == null || (config.presetId == "obsidian" && config.customImagePath.isNullOrBlank())) {
+                current.remove(peerId)
+            } else {
+                current[peerId] = config
+            }
+            prefs[Keys.CHAT_WALLPAPERS_JSON] = encodeWallpapers(current)
+        }
+    }
+
     suspend fun resetAll() {
         context.blueMezDataStore.edit { it.clear() }
+    }
+
+    private fun encodeStringMap(map: Map<String, String>): String {
+        val json = org.json.JSONObject()
+        map.forEach { (k, v) -> json.put(k, v) }
+        return json.toString()
+    }
+
+    private fun decodeStringMap(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val json = org.json.JSONObject(raw)
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = json.optString(k)
+                    if (v.isNotBlank()) put(k, v)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeWallpapers(map: Map<String, ChatWallpaperConfig>): String {
+        val json = org.json.JSONObject()
+        map.forEach { (peerId, cfg) ->
+            val obj = org.json.JSONObject().apply {
+                put("presetId", cfg.presetId)
+                put("customImagePath", cfg.customImagePath.orEmpty())
+                put("dimAlpha", cfg.dimAlpha.toDouble())
+            }
+            json.put(peerId, obj)
+        }
+        return json.toString()
+    }
+
+    private fun decodeWallpapers(raw: String?): Map<String, ChatWallpaperConfig> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val json = org.json.JSONObject(raw)
+            buildMap {
+                val keys = json.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val obj = json.optJSONObject(k) ?: continue
+                    put(
+                        k,
+                        ChatWallpaperConfig(
+                            presetId = obj.optString("presetId", "obsidian"),
+                            customImagePath = obj.optString("customImagePath").ifBlank { null },
+                            dimAlpha = obj.optDouble("dimAlpha", 0.45).toFloat().coerceIn(0.15f, 0.85f)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
     }
 }

@@ -44,7 +44,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -60,16 +62,21 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
+import com.example.bluemez.call.CallPhase
+import com.example.bluemez.data.ChatWallpaperConfig
 import com.example.bluemez.data.TrustStatus
 import com.example.bluemez.ui.screens.ChatScreen
 import com.example.bluemez.ui.screens.ChatsScreen
 import com.example.bluemez.ui.screens.DiscoveryScreen
 import com.example.bluemez.ui.screens.FingerprintQrMatrix
 import com.example.bluemez.ui.screens.HomeScreen
+import com.example.bluemez.ui.screens.MediaViewerOverlay
+import com.example.bluemez.ui.screens.MediaViewerTarget
 import com.example.bluemez.ui.screens.MeshScreen
 import com.example.bluemez.ui.screens.PeerProfileScreen
 import com.example.bluemez.ui.screens.SettingsScreen
 import com.example.bluemez.ui.screens.TransfersScreen
+import com.example.bluemez.ui.screens.VoiceCallScreenOverlay
 import com.example.ui.theme.BlueMezTheme
 import com.example.ui.theme.ThemePreference
 
@@ -119,6 +126,11 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
     val mediaStorageUsed by viewModel.mediaStorageBytes.collectAsStateWithLifecycle()
     val transfers by viewModel.transfers.collectAsStateWithLifecycle()
     val connectingAddress by viewModel.connectingAddress.collectAsStateWithLifecycle()
+    val voiceRecordingState by viewModel.voiceRecordingState.collectAsStateWithLifecycle()
+    val voicePlaybackState by viewModel.voicePlaybackState.collectAsStateWithLifecycle()
+    val voiceCallState by viewModel.voiceCallState.collectAsStateWithLifecycle()
+
+    var activeMediaViewer by remember { mutableStateOf<MediaViewerTarget?>(null) }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -272,6 +284,7 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                 ChatsScreen(
                                     peers = peers,
                                     summaries = summaries,
+                                    peerAvatarPaths = settings.peerAvatarPaths,
                                     onOpenChat = { peerId -> navController.navigate(BlueMezRoutes.chatRoute(peerId)) },
                                     onOpenDiscovery = { navController.navigate(BlueMezRoutes.DISCOVERY) },
                                     onOpenPeerProfile = { peerId -> navController.navigate(BlueMezRoutes.peerProfileRoute(peerId)) }
@@ -304,7 +317,9 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                     transfers = transfers,
                                     peers = peers,
                                     onCancelTransfer = { viewModel.cancelTransfer(it) },
-                                    onRetryTransfer = { viewModel.retryTransfer(it) }
+                                    onRetryTransfer = { viewModel.retryTransfer(it) },
+                                    onOpenMediaViewer = { target -> activeMediaViewer = target },
+                                    onOpenFailed = { msg -> viewModel.emitNotice(msg) }
                                 )
                             }
 
@@ -331,7 +346,10 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                     onUpdateNotifications = { viewModel.updateNotifications(it) },
                                     onUpdateRequireApproval = { viewModel.updateRequireApproval(it) },
                                     onClearRelayQueue = { viewModel.clearRelayQueue() },
-                                    onDeleteAllData = { viewModel.deleteAllData() }
+                                    onDeleteAllData = { viewModel.deleteAllData() },
+                                    onSetSelfAvatar = { uri -> viewModel.setSelfAvatar(uri) },
+                                    onRemoveSelfAvatar = { viewModel.removeSelfAvatar() },
+                                    onViewAvatar = { target -> activeMediaViewer = target }
                                 )
                             }
 
@@ -378,7 +396,24 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                     onReactMessage = { msgId, emoji -> viewModel.reactToMessage(peerId, msgId, emoji) },
                                     onSendMediaUri = { uri -> viewModel.sendFileUri(peerId, uri) },
                                     onCancelTransfer = { viewModel.cancelTransfer(it) },
-                                    onRetryTransfer = { viewModel.retryTransfer(it) }
+                                    onRetryTransfer = { viewModel.retryTransfer(it) },
+                                    peerAvatarPath = settings.peerAvatarPaths[peerId],
+                                    wallpaperConfig = settings.chatWallpapers[peerId] ?: ChatWallpaperConfig(),
+                                    voiceRecordingState = voiceRecordingState,
+                                    voicePlaybackState = voicePlaybackState,
+                                    onStartVoiceCall = { viewModel.startVoiceCall(peerId) },
+                                    onStartVoiceRecording = { viewModel.startVoiceRecording() },
+                                    onStopAndSendVoiceRecording = { viewModel.stopAndSendVoiceRecording(peerId) },
+                                    onCancelVoiceRecording = { viewModel.cancelVoiceRecording() },
+                                    onToggleVoicePlayback = { msgId, path -> viewModel.toggleVoicePlayback(msgId, path) },
+                                    onSeekVoicePlayback = { msgId, frac -> viewModel.seekVoicePlayback(msgId, frac) },
+                                    formatVoiceDuration = { ms -> viewModel.formatVoiceDuration(ms) },
+                                    onOpenMediaViewer = { target -> activeMediaViewer = target },
+                                    onSelectWallpaperPreset = { preset -> viewModel.setChatWallpaperPreset(peerId, preset) },
+                                    onSetWallpaperPhoto = { uri -> viewModel.setChatWallpaperPhoto(peerId, uri) },
+                                    onUpdateWallpaperDim = { dim -> viewModel.updateChatWallpaperDim(peerId, dim) },
+                                    onResetWallpaper = { viewModel.resetChatWallpaper(peerId) },
+                                    onUiNotice = { msg -> viewModel.emitNotice(msg) }
                                 )
                             }
 
@@ -401,7 +436,17 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                                     onRemoveFriend = {
                                         viewModel.removeFriend(peerId)
                                         navController.popBackStack()
-                                    }
+                                    },
+                                    peerAvatarPath = settings.peerAvatarPaths[peerId],
+                                    wallpaperConfig = settings.chatWallpapers[peerId] ?: ChatWallpaperConfig(),
+                                    onSetPeerAvatar = { uri -> viewModel.setPeerAvatar(peerId, uri) },
+                                    onRemovePeerAvatar = { viewModel.removePeerAvatar(peerId) },
+                                    onViewAvatar = { target -> activeMediaViewer = target },
+                                    onStartVoiceCall = { viewModel.startVoiceCall(peerId) },
+                                    onSelectWallpaperPreset = { preset -> viewModel.setChatWallpaperPreset(peerId, preset) },
+                                    onSetWallpaperPhoto = { uri -> viewModel.setChatWallpaperPhoto(peerId, uri) },
+                                    onUpdateWallpaperDim = { dim -> viewModel.updateChatWallpaperDim(peerId, dim) },
+                                    onResetWallpaper = { viewModel.resetChatWallpaper(peerId) }
                                 )
                             }
                         }
@@ -449,6 +494,30 @@ fun BlueMezApp(viewModel: BlueMezViewModel = viewModel()) {
                         Text("Reject")
                     }
                 }
+            )
+        }
+
+        // Full-screen in-app Image Viewer & Video Player overlay
+        val mediaTarget = activeMediaViewer
+        if (mediaTarget != null) {
+            MediaViewerOverlay(
+                target = mediaTarget,
+                onDismiss = { activeMediaViewer = null },
+                onOpenExternalFailed = { err -> viewModel.emitNotice(err) }
+            )
+        }
+
+        // Full-screen Encrypted Bluetooth Voice Call overlay (always reachable over any tab)
+        if (voiceCallState.phase != CallPhase.IDLE) {
+            VoiceCallScreenOverlay(
+                callState = voiceCallState,
+                peerAvatarPath = voiceCallState.peerId?.let { settings.peerAvatarPaths[it] },
+                onAccept = { viewModel.acceptVoiceCall() },
+                onReject = { viewModel.rejectVoiceCall() },
+                onEndCall = { viewModel.endVoiceCall() },
+                onToggleMute = { viewModel.toggleCallMute() },
+                onToggleSpeaker = { viewModel.toggleCallSpeaker() },
+                onDismissEnded = { viewModel.dismissEndedCall() }
             )
         }
     }

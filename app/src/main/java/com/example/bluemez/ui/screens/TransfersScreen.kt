@@ -1,6 +1,5 @@
 package com.example.bluemez.ui.screens
 
-import android.content.Intent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,29 +18,41 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
+import coil.compose.AsyncImage
 import com.example.bluemez.data.FileTransferEntity
 import com.example.bluemez.data.PeerEntity
 import com.example.bluemez.data.TransferDirection
@@ -51,19 +62,38 @@ import com.example.bluemez.ui.components.LedStatusPill
 import com.example.bluemez.ui.components.MinimalScreenHeader
 import com.example.bluemez.ui.components.topSafeAreaPadding
 import com.example.ui.theme.CyanAccent
+import com.example.ui.theme.ElectricBlue
 import com.example.ui.theme.RelayAmber
 import com.example.ui.theme.VerifiedEmerald
 import java.io.File
 
+/**
+ * Transfers screen separated cleanly into two independent tabs:
+ *  - Incoming Files (received from peers)
+ *  - Outgoing Files (sent to peers)
+ * Supports direct in-app image/video viewing and accurate FileProvider document opening.
+ */
 @Composable
 fun TransfersScreen(
     transfers: List<FileTransferEntity>,
     peers: List<PeerEntity>,
     onCancelTransfer: (String) -> Unit,
-    onRetryTransfer: (String) -> Unit
+    onRetryTransfer: (String) -> Unit,
+    onOpenMediaViewer: (MediaViewerTarget) -> Unit = {},
+    onOpenFailed: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val peerById = remember(peers) { peers.associateBy { it.peerId } }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = Incoming, 1 = Outgoing
+
+    val incomingTransfers = remember(transfers) {
+        transfers.filter { it.direction == TransferDirection.INCOMING }
+    }
+    val outgoingTransfers = remember(transfers) {
+        transfers.filter { it.direction == TransferDirection.OUTGOING }
+    }
+    val activeList = if (selectedTab == 0) incomingTransfers else outgoingTransfers
+    val activeBytes = remember(activeList) { activeList.sumOf { it.totalSize } }
 
     Column(
         modifier = Modifier
@@ -74,10 +104,84 @@ fun TransfersScreen(
     ) {
         MinimalScreenHeader(
             title = "Transfers",
-            subtitle = if (transfers.isEmpty()) "Encrypted chunked media" else "${transfers.size} item${if (transfers.size == 1) "" else "s"} • SHA-256 verified"
+            subtitle = "Incoming ${incomingTransfers.size} • Outgoing ${outgoingTransfers.size} • Local only"
         )
 
-        if (transfers.isEmpty()) {
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            TabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = CyanAccent
+            ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    modifier = Modifier.testTag("transfers_tab_incoming"),
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Incoming (${incomingTransfers.size})",
+                                maxLines = 1,
+                                fontWeight = if (selectedTab == 0) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    modifier = Modifier.testTag("transfers_tab_outgoing"),
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(Icons.Default.ArrowUpward, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Text(
+                                text = "Outgoing (${outgoingTransfers.size})",
+                                maxLines = 1,
+                                fontWeight = if (selectedTab == 1) FontWeight.SemiBold else FontWeight.Normal
+                            )
+                        }
+                    }
+                )
+            }
+        }
+
+        if (activeList.isNotEmpty()) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (selectedTab == 0) "Incoming Files" else "Outgoing Files",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selectedTab == 0) VerifiedEmerald else CyanAccent
+                    )
+                    Text(
+                        text = "${activeList.size} file${if (activeList.size == 1) "" else "s"} • ${formatFileSizeLabel(activeBytes)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (activeList.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -86,19 +190,23 @@ fun TransfersScreen(
                     CircularLedRing(
                         size = 84.dp,
                         ringWidth = 2.dp,
-                        accentColor = CyanAccent,
+                        accentColor = if (selectedTab == 0) VerifiedEmerald else ElectricBlue,
                         isActive = false
                     ) {
                         Icon(
-                            Icons.Default.SwapVert,
+                            imageVector = if (selectedTab == 0) Icons.Default.ArrowDownward else Icons.Default.ArrowUpward,
                             contentDescription = null,
-                            tint = CyanAccent,
+                            tint = if (selectedTab == 0) VerifiedEmerald else CyanAccent,
                             modifier = Modifier.size(28.dp)
                         )
                     }
-                    Text("No transfers yet", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        text = "Attach photos, videos, or documents inside any chat.",
+                        text = if (selectedTab == 0) "No incoming files yet" else "No outgoing files yet",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = if (selectedTab == 0) "Files, voice notes, photos, and videos received from peers appear here."
+                        else "Photos, videos, voice notes, and documents you send appear here.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -109,13 +217,13 @@ fun TransfersScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 20.dp)
             ) {
-                items(transfers, key = { it.transferId }) { transfer ->
+                items(activeList, key = { it.transferId }) { transfer ->
                     val peerName = peerById[transfer.peerId]?.displayTitle ?: transfer.peerId.take(8)
-                    val dirLabel = when (transfer.direction) {
-                        TransferDirection.OUTGOING -> "To $peerName"
-                        TransferDirection.INCOMING -> "From $peerName"
-                        TransferDirection.RELAY -> "Relay • $peerName"
-                    }
+                    val dirLabel = if (transfer.direction == TransferDirection.OUTGOING) "To $peerName" else "From $peerName"
+                    val isImage = transfer.mimeType.startsWith("image/")
+                    val isVideo = transfer.mimeType.startsWith("video/")
+                    val isAudio = transfer.mimeType.startsWith("audio/")
+
                     val statusColor = when (transfer.status) {
                         TransferStatus.COMPLETED -> VerifiedEmerald
                         TransferStatus.FAILED, TransferStatus.CANCELLED -> MaterialTheme.colorScheme.error
@@ -123,10 +231,13 @@ fun TransfersScreen(
                         else -> RelayAmber
                     }
                     val mediaIcon = when {
-                        transfer.mimeType.startsWith("image/") -> Icons.Default.Image
-                        transfer.mimeType.startsWith("video/") -> Icons.Default.Videocam
+                        isImage -> Icons.Default.Image
+                        isVideo -> Icons.Default.Videocam
+                        isAudio -> Icons.Default.Audiotrack
                         else -> Icons.Default.Description
                     }
+                    val localFile = transfer.localFilePath?.let { File(it.substringBefore('?')) }
+                    val fileReady = transfer.status == TransferStatus.COMPLETED && localFile?.exists() == true
 
                     Surface(
                         shape = MaterialTheme.shapes.large,
@@ -142,20 +253,31 @@ fun TransfersScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
-                                CircularLedRing(
-                                    size = 44.dp,
-                                    ringWidth = 1.6.dp,
-                                    accentColor = statusColor,
-                                    isActive = transfer.status == TransferStatus.TRANSFERRING,
-                                    showSoftGlow = transfer.status == TransferStatus.TRANSFERRING,
-                                    coreColor = MaterialTheme.colorScheme.surfaceContainerHigh
-                                ) {
-                                    Icon(
-                                        mediaIcon,
-                                        contentDescription = null,
-                                        tint = statusColor,
-                                        modifier = Modifier.size(20.dp)
+                                if (isImage && localFile?.exists() == true) {
+                                    AsyncImage(
+                                        model = localFile,
+                                        contentDescription = transfer.fileName,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
                                     )
+                                } else {
+                                    CircularLedRing(
+                                        size = 46.dp,
+                                        ringWidth = 1.6.dp,
+                                        accentColor = statusColor,
+                                        isActive = transfer.status == TransferStatus.TRANSFERRING,
+                                        showSoftGlow = transfer.status == TransferStatus.TRANSFERRING,
+                                        coreColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                                    ) {
+                                        Icon(
+                                            mediaIcon,
+                                            contentDescription = null,
+                                            tint = statusColor,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -165,7 +287,7 @@ fun TransfersScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "$dirLabel • ${(transfer.totalSize / 1024).coerceAtLeast(1)} KB",
+                                        text = "$dirLabel • ${formatFileSizeLabel(transfer.totalSize)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -246,31 +368,38 @@ fun TransfersScreen(
                                         Text("Retry")
                                     }
                                 }
-                                if (transfer.status == TransferStatus.COMPLETED && !transfer.localFilePath.isNullOrBlank()) {
+                                if (fileReady && localFile != null) {
                                     OutlinedButton(
                                         shape = CircleShape,
                                         onClick = {
-                                            val f = File(transfer.localFilePath)
-                                            if (f.exists()) {
-                                                runCatching {
-                                                    val uri = FileProvider.getUriForFile(
-                                                        context,
-                                                        "${context.packageName}.fileprovider",
-                                                        f
+                                            if (isImage || isVideo) {
+                                                onOpenMediaViewer(
+                                                    MediaViewerTarget(
+                                                        filePath = localFile.absolutePath,
+                                                        fileName = transfer.fileName,
+                                                        mimeType = transfer.mimeType,
+                                                        isVideo = isVideo,
+                                                        fileSize = transfer.totalSize
                                                     )
-                                                    context.startActivity(
-                                                        Intent(Intent.ACTION_VIEW).apply {
-                                                            setDataAndType(uri, transfer.mimeType)
-                                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                        }
-                                                    )
-                                                }
+                                                )
+                                            } else {
+                                                val ok = openLocalFileExternally(
+                                                    context = context,
+                                                    filePath = localFile.absolutePath,
+                                                    fileName = transfer.fileName,
+                                                    fallbackMime = transfer.mimeType
+                                                )
+                                                if (!ok) onOpenFailed("No compatible app found to open ${transfer.fileName}")
                                             }
                                         }
                                     ) {
-                                        Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Icon(
+                                            imageVector = if (isVideo) Icons.Default.PlayArrow else Icons.AutoMirrored.Filled.OpenInNew,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(16.dp)
+                                        )
                                         Spacer(Modifier.width(4.dp))
-                                        Text("Open")
+                                        Text(if (isImage) "View" else if (isVideo) "Play" else "Open")
                                     }
                                 }
                                 if (transfer.status == TransferStatus.COMPLETED) {

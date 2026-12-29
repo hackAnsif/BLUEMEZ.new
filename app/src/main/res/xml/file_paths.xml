@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
     <files-path name="received_media" path="media/" />
+    <files-path name="transfer_media" path="transfer_tmp/" />
+    <files-path name="voice_notes" path="voice/" />
+    <files-path name="avatars" path="avatars/" />
+    <files-path name="wallpapers" path="wallpapers/" />
     <cache-path name="shared_cache" path="." />
 </paths>
